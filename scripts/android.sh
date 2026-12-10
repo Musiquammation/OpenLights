@@ -12,13 +12,13 @@ env_file=.env.prod
 [[ -f "$env_file" ]] || { echo "$env_file is missing (copy .env.example)" >&2; exit 1; }
 
 [[ -d node_modules ]] || npm install
-# Vite copies public/ into dist/; a copy is safer than a symlink for the APK.
+# Vite copies public/ into dist/client/; a copy is safer than a symlink for the APK.
 bash scripts/link-protocols.sh --copy
 npx vite build
 bash scripts/link-protocols.sh # restore the dev symlink
-# options.js is a plain (non-module) script: vite leaves it alone, write it into dist/
+# options.js is a plain (non-module) script: vite leaves it alone, write it into dist/client/
 # directly so the development client/options.js is not touched.
-node scripts/gen-options.mjs "$env_file" --out dist/options.js
+node scripts/gen-options.mjs "$env_file" --out dist/client/options.js
 
 if [[ ! -d android ]]; then
 	npx cap add android

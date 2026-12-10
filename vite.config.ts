@@ -19,7 +19,8 @@ export default defineConfig({
 		watch: { ignored: ["**/node_modules/**", "**/.venv/**", "**/android/**"] },
 	},
 	build: {
-		outDir: resolve(import.meta.dirname, "dist"),
+		// dist/client: the web build (Capacitor webDir); dist/data holds the server database
+		outDir: resolve(import.meta.dirname, "dist/client"),
 		emptyOutDir: true,
 		rollupOptions: {
 			input: {

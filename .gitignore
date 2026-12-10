@@ -1,8 +1,8 @@
 draft/
+# build output (dist/client) and server database (dist/data)
 dist/
 node_modules/
 .venv/
-data/
 android/app/build/
 android/build/
 android/.gradle/

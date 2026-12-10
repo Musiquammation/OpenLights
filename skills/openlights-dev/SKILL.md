@@ -28,6 +28,7 @@ description: Layout, conventions and commands of the OpenLights repository (Capa
 - `src/server/` – Python server (stdlib HTTP + sqlite). `api.py` handlers, `db.py`, `importer.py` (Overpass).
 - `src/server/debug/` – `seed.py` (fake events for -debug), `testserver.py`, tests (`tests/sN_*.py`).
 - `scripts/` – everything the Makefile runs.
+- `dist/` (git-ignored) – `dist/client`: web build (Capacitor `webDir`), `dist/data`: server SQLite database.
 
 ## Environment files
 `.env` (dev), `.env.prod` (`make android build`), `.env.example` (versioned).

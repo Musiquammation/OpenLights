@@ -44,7 +44,7 @@ class Config:
 	port: int = 8020
 	host: str = "0.0.0.0"
 	time_speed: float = 1.0
-	db_path: Path = REPO_ROOT / "data" / "openlights.sqlite"
+	db_path: Path = REPO_ROOT / "dist" / "data" / "openlights.sqlite"
 	osm_import_bbox: tuple[float, float, float, float] = (48.845, 2.330, 48.870, 2.370)
 	# Name of an administrative area (e.g. a city); when set, it replaces the bbox
 	osm_import_area: str = ""
