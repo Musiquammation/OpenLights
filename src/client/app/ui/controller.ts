@@ -1,0 +1,631 @@
+// Application controller: wires the GPS, the light data, the server and the map
+// to the reactive UI state. Every user action of index.html is a method of
+// `actions` (see createActions).
+
+import { clock } from "@/client/app/clock";
+import { haversine, polylineLength, projectOnPolyline, slicePolyline, type LatLon } from "@/client/app/geo";
+import { MapView } from "@/client/app/map/mapView";
+import { clearTiles, countTiles, downloadTiles, tilesAround } from "@/client/app/map/offlineTiles";
+import { predict } from "@/client/app/model/prediction";
+import { formatRange, speedRanges } from "@/client/app/model/speedAdvice";
+import { findTargetLight, PassDetector, type Target } from "@/client/app/model/targeting";
+import { bearingLabel, eventLabel, EventType, OutageKind, type Light, type LightEvent } from "@/client/app/model/types";
+import type { Api } from "@/client/app/net/api";
+import { options, parseLatLon } from "@/client/app/options";
+import { DotsGpsProvider } from "@/client/app/providers/gps-providers";
+import type { GpsFix, GpsProvider } from "@/client/app/providers/GpsProvider";
+import type { RoutingProvider } from "@/client/app/providers/RoutingProvider";
+import { clearSyncCache, storageEstimate, type Database } from "@/client/app/storage/db";
+import { saveSettings, type Settings } from "@/client/app/storage/settings";
+import { Fetcher, planFetches, type FetchPlan } from "@/client/app/sync/fetcher";
+import { LightStore } from "@/client/app/sync/lightStore";
+import { Outbox } from "@/client/app/sync/outbox";
+import { listTrips, TripRecorder } from "@/client/app/trips";
+import type { Mode, PanelName, UiState } from "@/client/app/ui/state";
+import { shortId } from "@/client/app/userId";
+
+const REFRESH_MS = 500;
+const HEALTH_MS = 20_000;
+const REROUTE_DISTANCE_M = 60;
+const MANUAL_TARGET_MAX_M = 800;
+
+export interface ControllerDeps {
+	ui: UiState;
+	db: Database | null;
+	api: Api | null;
+	gps: GpsProvider;
+	routing: RoutingProvider;
+	userId: string;
+	mapElement: HTMLElement;
+}
+
+const fmtTime = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const fmtDate = (ms: number) => new Date(ms).toLocaleString([], { dateStyle: "short", timeStyle: "medium" });
+
+function relative(ms: number, now: number): string {
+	const s = Math.round((now - ms) / 1000);
+	if (s < 60) return `${s} s ago`;
+	if (s < 3600) return `${Math.round(s / 60)} min ago`;
+	if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+	return fmtDate(ms);
+}
+
+export class Controller {
+	readonly ui: UiState;
+	readonly store: LightStore;
+	readonly outbox: Outbox;
+	readonly fetcher: Fetcher;
+	readonly trips: TripRecorder;
+	map!: MapView;
+	private passDetector = new PassDetector();
+	private route: LatLon[] | null = null;
+	private destination: LatLon | null = null;
+	private lastReroute = 0;
+	private lastFix: GpsFix | null = null;
+	private currentTarget: Target | null = null;
+	private toastId = 0;
+	private tileAbort: AbortController | null = null;
+	private lastMapRefresh = 0;
+
+	constructor(private readonly deps: ControllerDeps) {
+		this.ui = deps.ui;
+		this.store = new LightStore(deps.db, deps.ui.settings.cacheServerData);
+		this.outbox = new Outbox(deps.api, deps.db, () => clock.now());
+		this.fetcher = new Fetcher((plan) => this.executeFetch(plan));
+		this.trips = new TripRecorder(deps.db);
+	}
+
+	get settings(): Settings {
+		return this.ui.settings;
+	}
+
+	async start(): Promise<void> {
+		const { gps, mapElement, db } = this.deps;
+		const start = gps.last ?? parseLatLon(options.GPS_DOTS_STARTPOS);
+		this.map = new MapView(mapElement, start, db, options.TILE_URL, options.TILE_ATTRIBUTION, {
+			onLightClick: (id) => this.onLightClick(id),
+			onMapClick: (p) => this.onMapClick(p),
+			onUserDrag: () => {
+				if (this.settings.followPosition) {
+					this.settings.followPosition = false;
+					this.toast("Map no longer follows you (tap ◎ to recenter)");
+				}
+			},
+		});
+
+		const cached = await this.store.loadCache();
+		this.ui.lightsLoaded = this.store.lights.size;
+		if (cached) this.toast(`${cached} lights loaded from the device`);
+		this.store.onChange(() => (this.ui.lightsLoaded = this.store.lights.size));
+		this.outbox.onChange((pending) => (this.ui.pending = pending));
+		this.ui.pending = await this.outbox.count();
+
+		gps.onStatus((status, message) => {
+			this.ui.gpsStatus = status;
+			this.ui.gpsMessage = message;
+			this.ui.dotsBlocked = gps instanceof DotsGpsProvider && gps.popupBlocked;
+		});
+		gps.onFix((fix) => this.onFix(fix));
+		await gps.start();
+		this.ui.gpsStatus = gps.status;
+		this.ui.dotsBlocked = gps instanceof DotsGpsProvider && gps.popupBlocked;
+
+		setInterval(() => this.refresh(), REFRESH_MS);
+		void this.checkServer();
+		setInterval(() => void this.checkServer(), HEALTH_MS);
+		void this.refreshTileCount();
+		void this.refreshStorage();
+		this.ui.ready = true;
+	}
+
+	// ------------------------------------------------------------ server
+
+	private async checkServer(): Promise<void> {
+		const api = this.deps.api;
+		if (!api) return;
+		try {
+			await api.health();
+			this.ui.online = true;
+			await this.outbox.flush();
+		} catch {
+			this.ui.online = false;
+		}
+	}
+
+	private async executeFetch(plan: FetchPlan): Promise<void> {
+		const api = this.deps.api;
+		if (!api) return;
+		try {
+			const result = await api.queryLights(plan.query);
+			this.ui.online = true;
+			await this.store.merge(result, clock.now());
+		} catch (error) {
+			this.ui.online = false;
+			// Offline: the cached data is already in the store. Fail the plan so it is retried later.
+			throw error;
+		}
+	}
+
+	// ------------------------------------------------------------ GPS
+
+	private onFix(fix: GpsFix): void {
+		this.lastFix = fix;
+		this.ui.speedKmh = Math.round(fix.speed * 3.6);
+		this.ui.accuracy = Math.round(fix.accuracy);
+		this.map.setPosition(fix, fix.heading, fix.accuracy, this.settings.followPosition);
+		this.trips.add(fix);
+		if (this.trips.trip) this.ui.recordDistanceKm = Math.round(this.trips.trip.distanceM / 100) / 10;
+
+		this.updateNavigation(fix);
+
+		const plans = planFetches({
+			position: fix,
+			heading: fix.heading,
+			speed: fix.speed,
+			route: this.route,
+			intersections: this.store.intersections.values(),
+			settings: this.settings,
+		});
+		this.fetcher.run(plans, clock.now()).catch(() => undefined);
+
+		this.currentTarget = this.findTarget(fix);
+		const passed = this.passDetector.update(fix, fix.heading, this.currentTarget);
+		if (passed) this.onPassed(passed);
+		this.updateTargetView();
+	}
+
+	private findTarget(fix: GpsFix): Target | null {
+		if (this.ui.manualTargetId !== null) {
+			const light = this.store.lights.get(this.ui.manualTargetId);
+			if (light && haversine(fix, light) <= MANUAL_TARGET_MAX_M) return { light, distance: haversine(fix, light) };
+			this.ui.manualTargetId = null;
+		}
+		const maxDistance = this.route ? this.settings.routeLookahead : this.settings.axisLookahead;
+		return findTargetLight(fix, fix.heading, this.store.lights.values(), { maxDistance });
+	}
+
+	/** Passing a light means it was green (unless the user may run red lights). */
+	private onPassed(light: Light): void {
+		if (this.ui.manualTargetId === light.id) this.ui.manualTargetId = null;
+		if (!this.settings.autoGreenOnPass) return;
+		this.sendEvent(light.id, EventType.AG, false);
+		this.toast(`Passed light #${light.id}: AG sent`, "ok");
+	}
+
+	// ------------------------------------------------------------ periodic refresh
+
+	private refresh(): void {
+		const now = clock.now();
+		this.ui.clockText = fmtTime(now);
+		this.updateTargetView();
+		if (now - this.lastMapRefresh >= clock.toSim(1000)) {
+			this.lastMapRefresh = now;
+			this.map.setTarget(this.currentTarget?.light.id ?? null);
+			this.map.updateLights(this.store.lights.values(), (light) => this.store.predict(light.id, now).state?.color ?? "unknown");
+		}
+		if (this.ui.panel === "light" && this.ui.detail) this.fillDetail(this.ui.detail.id);
+	}
+
+	private updateTargetView(): void {
+		const target = this.currentTarget;
+		const fix = this.lastFix;
+		if (!target || !fix) {
+			this.ui.target = null;
+			return;
+		}
+		const now = clock.now();
+		const distance = haversine(fix, target.light);
+		const prediction = this.store.predict(target.light.id, now);
+		const limits = { minKmh: this.settings.minSpeedKmh, maxKmh: this.settings.maxSpeedKmh };
+		const ranges = prediction.schedule ? speedRanges(prediction.schedule, now, distance, limits) : [];
+		const speedKmh = fix.speed * 3.6;
+		let hint = "";
+		if (prediction.confidence === "outage") hint = "Outage reported: be careful";
+		else if (!prediction.schedule) hint = prediction.lastEvent ? "Not enough data for this light yet" : "No data for this light yet";
+		else if (ranges.length === 0) hint = "No green reachable: prepare to stop";
+		else if (prediction.confidence === "desync") hint = "Timing may be out of sync";
+		else if (prediction.confidence === "stale") hint = "Old data: timing uncertain";
+		this.ui.target = {
+			id: target.light.id,
+			distance: Math.round(distance),
+			color: prediction.state?.color ?? "unknown",
+			remainingS: prediction.state ? Math.ceil(prediction.state.remainingMs / 1000) : null,
+			nextColor: prediction.state?.nextColor ?? "unknown",
+			confidence: prediction.confidence,
+			cycleS: prediction.schedule ? Math.round(prediction.schedule.cycleMs / 1000) : null,
+			ranges: ranges.slice(0, 2).map((r) => formatRange(r, limits)),
+			speedOk: ranges.length ? speedKmh >= ranges[0].minKmh - 1 && speedKmh <= ranges[0].maxKmh + 1 : null,
+			hint,
+			approach: bearingLabel(target.light.approachBearing),
+			lastSync: prediction.lastEvent ? `${eventLabel(prediction.lastEvent.type)} ${relative(prediction.lastEvent.dateMs, now)} by ${shortId(prediction.lastEvent.userId)}` : null,
+			totalEvents: target.light.totalEvents,
+			manual: this.ui.manualTargetId === target.light.id,
+		};
+	}
+
+	// ------------------------------------------------------------ events and reports
+
+	private sendEvent(lightId: number, type: EventType, notify = true): LightEvent {
+		const event: LightEvent = { lightId, dateMs: clock.now(), type, userId: this.deps.userId };
+		this.store.addLocalEvent(event);
+		void this.outbox.addEvent(event);
+		if (notify) this.toast(`${eventLabel(type)} sent for light #${lightId}`, "ok");
+		return event;
+	}
+
+	report(type: EventType): void {
+		const id = this.ui.target?.id ?? this.ui.manualTargetId;
+		if (id == null) {
+			this.toast("No light ahead: tap a light on the map to select it", "error");
+			return;
+		}
+		this.sendEvent(id, type);
+		this.updateTargetView();
+	}
+
+	reportOutage(lightId: number, kind: OutageKind): void {
+		const outage = { lightId, kind, userId: this.deps.userId, dateMs: clock.now(), resolved: false };
+		const light = this.store.lights.get(lightId);
+		if (light) light.outages.push(outage);
+		void this.outbox.addOutage(outage);
+		this.toast(`Outage reported for light #${lightId}`, "ok");
+		this.fillDetail(lightId);
+	}
+
+	// ------------------------------------------------------------ map interactions
+
+	private onLightClick(id: number): void {
+		if (this.ui.link.active) {
+			this.linkPick(id);
+			return;
+		}
+		this.fillDetail(id);
+		this.ui.panel = "light";
+	}
+
+	private onMapClick(p: LatLon): void {
+		if (this.ui.nav.picking) {
+			this.ui.nav.picking = false;
+			void this.navigateTo(p);
+		}
+	}
+
+	selectTarget(id: number | null): void {
+		this.ui.manualTargetId = id;
+		this.passDetector.reset();
+		if (this.lastFix) this.currentTarget = this.findTarget(this.lastFix);
+		this.updateTargetView();
+		this.ui.panel = null;
+	}
+
+	fillDetail(id: number): void {
+		const light = this.store.lights.get(id);
+		if (!light) return;
+		const now = clock.now();
+		const events = this.store.eventsFor(id);
+		const prediction = predict(events, now, light.outages.some((o) => !o.resolved));
+		const s = prediction.schedule;
+		this.ui.detail = {
+			id,
+			intersectionId: light.intersectionId,
+			approach: `${bearingLabel(light.approachBearing)}${light.approachBearing >= 0 ? ` (${Math.round(light.approachBearing)}°)` : ""}`,
+			osmNodeId: light.osmNodeId,
+			totalEvents: light.totalEvents,
+			color: prediction.state?.color ?? "unknown",
+			confidence: prediction.confidence,
+			schedule: s ? `green ${Math.round(s.greenMs / 1000)} s · orange ${Math.round(s.orangeMs / 1000)} s · red ${Math.round(s.redMs / 1000)} s (cycle ${Math.round(s.cycleMs / 1000)} s)` : "unknown",
+			lastSync: prediction.lastEvent ? `${eventLabel(prediction.lastEvent.type)} ${relative(prediction.lastEvent.dateMs, now)} by ${shortId(prediction.lastEvent.userId)}` : null,
+			partners: this.store.partners(id),
+			outages: light.outages.filter((o) => !o.resolved).map((o) => `${OutageKind[o.kind]} ${relative(o.dateMs, now)}`),
+			recent: events
+				.slice(-8)
+				.reverse()
+				.map((e) => ({ date: fmtTime(e.dateMs), type: eventLabel(e.type), user: e.userId === this.deps.userId ? "me" : shortId(e.userId) })),
+		};
+	}
+
+	// ------------------------------------------------------------ couples (synchronized lights)
+
+	startLink(fromId: number | null): void {
+		this.ui.link = { active: true, firstId: fromId };
+		this.ui.panel = null;
+		this.map.setHighlights(fromId !== null ? [fromId] : []);
+		this.toast(fromId !== null ? `Tap the light synchronized with #${fromId}` : "Tap the first light");
+	}
+
+	cancelLink(): void {
+		this.ui.link = { active: false, firstId: null };
+		this.map.setHighlights([]);
+	}
+
+	private linkPick(id: number): void {
+		const first = this.ui.link.firstId;
+		if (first === null) {
+			this.ui.link.firstId = id;
+			this.map.setHighlights([id]);
+			this.toast(`Now tap the light synchronized with #${id}`);
+			return;
+		}
+		if (first === id) return;
+		const group = { id: -Date.now(), lightIds: [first, id], userId: this.deps.userId, dateMs: clock.now() };
+		this.store.addLocalGroup(group);
+		void this.outbox.addGroup(group);
+		this.toast(`Lights #${first} and #${id} marked as synchronized`, "ok");
+		this.cancelLink();
+	}
+
+	// ------------------------------------------------------------ intersection phase order
+
+	openPhases(lightId: number): void {
+		const light = this.store.lights.get(lightId);
+		if (!light) return;
+		const intersection = this.store.intersections.get(light.intersectionId);
+		const lights = this.store.lightsOfIntersection(light.intersectionId).sort((a, b) => a.approachBearing - b.approachBearing);
+		const order = intersection?.phaseOrder?.phases ?? [];
+		const phaseOf = (id: number) => {
+			const index = order.findIndex((phase) => phase.includes(id));
+			return index >= 0 ? index + 1 : 1;
+		};
+		this.ui.phaseEditor = {
+			intersectionId: light.intersectionId,
+			lights: lights.map((l) => ({ id: l.id, label: `#${l.id} from ${bearingLabel(l.approachBearing)}`, phase: phaseOf(l.id) })),
+			phaseCount: Math.max(2, order.length),
+		};
+		this.map.setHighlights(lights.map((l) => l.id));
+		this.ui.panel = "phases";
+	}
+
+	savePhases(): void {
+		const editor = this.ui.phaseEditor;
+		if (!editor) return;
+		const phases: number[][] = [];
+		for (let p = 1; p <= editor.phaseCount; p++) {
+			const ids = editor.lights.filter((l) => Number(l.phase) === p).map((l) => l.id);
+			if (ids.length) phases.push(ids);
+		}
+		const order = { intersectionId: editor.intersectionId, phases, userId: this.deps.userId, dateMs: clock.now() };
+		const intersection = this.store.intersections.get(editor.intersectionId);
+		if (intersection) intersection.phaseOrder = order;
+		void this.outbox.addPhases(order);
+		this.toast(`Phase order of intersection #${editor.intersectionId} saved (${phases.length} phases)`, "ok");
+		this.map.setHighlights([]);
+		this.ui.panel = null;
+	}
+
+	// ------------------------------------------------------------ navigation (optional GPS route)
+
+	async navigateTo(target: LatLon): Promise<void> {
+		const from = this.lastFix;
+		if (!from) {
+			this.toast("Waiting for the GPS position", "error");
+			return;
+		}
+		this.ui.nav.computing = true;
+		try {
+			const route = await this.deps.routing.route([from, target]);
+			this.route = route.points;
+			this.destination = target;
+			this.ui.nav.active = true;
+			this.ui.nav.distanceKm = Math.round(route.distance / 100) / 10;
+			this.map.setRoute(route.points);
+			this.fetcher.reset("route:");
+			this.toast(`Route: ${this.ui.nav.distanceKm} km`, "ok");
+		} finally {
+			this.ui.nav.computing = false;
+		}
+	}
+
+	stopNavigation(): void {
+		this.route = null;
+		this.destination = null;
+		this.ui.nav = { active: false, picking: false, distanceKm: null, computing: false };
+		this.map.setRoute(null);
+	}
+
+	private updateNavigation(fix: GpsFix): void {
+		if (!this.route || !this.destination) return;
+		const projection = projectOnPolyline(fix, this.route);
+		const remaining = polylineLength(slicePolyline(this.route, projection.along, Infinity));
+		this.ui.nav.distanceKm = Math.round(remaining / 100) / 10;
+		if (haversine(fix, this.destination) < 25) {
+			this.toast("Destination reached", "ok");
+			this.stopNavigation();
+		} else if (projection.offset > REROUTE_DISTANCE_M && clock.now() - this.lastReroute > 15_000) {
+			this.lastReroute = clock.now();
+			void this.navigateTo(this.destination);
+		}
+	}
+
+	// ------------------------------------------------------------ trips
+
+	toggleRecording(): void {
+		if (this.trips.recording) {
+			void this.trips.stop().then((trip) => {
+				this.ui.recording = false;
+				this.toast(trip ? `Trip saved (${(trip.distanceM / 1000).toFixed(1)} km)` : "Trip too short, not saved", trip ? "ok" : "info");
+			});
+		} else {
+			this.trips.start(clock.now());
+			if (this.lastFix) this.trips.add(this.lastFix);
+			this.ui.recording = true;
+			this.ui.recordDistanceKm = 0;
+		}
+	}
+
+	async loadTrips(): Promise<void> {
+		if (!this.deps.db) return;
+		const trips = await listTrips(this.deps.db);
+		this.ui.trips = trips.map((t) => {
+			const durationS = (t.endMs - t.startMs) / 1000;
+			return {
+				id: t.id,
+				date: fmtDate(t.startMs),
+				distanceKm: (t.distanceM / 1000).toFixed(2),
+				duration: `${Math.floor(durationS / 60)} min ${Math.round(durationS % 60)} s`,
+				maxKmh: Math.round(t.maxSpeed * 3.6),
+				avgKmh: durationS > 0 ? Math.round((t.distanceM / durationS) * 3.6) : 0,
+			};
+		});
+	}
+
+	async showTrip(id: string): Promise<void> {
+		const trip = await this.deps.db?.get("trips", id);
+		if (!trip) return;
+		this.settings.followPosition = false;
+		this.map.showTrip(trip.points);
+		this.ui.panel = null;
+	}
+
+	async deleteTrip(id: string): Promise<void> {
+		await this.deps.db?.delete("trips", id);
+		await this.loadTrips();
+	}
+
+	// ------------------------------------------------------------ history (my synchronizations)
+
+	async loadHistory(): Promise<void> {
+		const db = this.deps.db;
+		if (db) {
+			const events = (await db.getAllFromIndex("myEvents", "byDate")).reverse().slice(0, 300);
+			this.ui.history = events.map((e) => ({ date: fmtDate(e.dateMs), type: eventLabel(e.type), lightId: e.lightId, synced: e.synced }));
+		}
+		const api = this.deps.api;
+		if (!api) return;
+		this.ui.serverHistory = { total: 0, loading: true, error: "" };
+		try {
+			const result = await api.userEvents(this.deps.userId, 1);
+			this.ui.serverHistory = { total: result.total, loading: false, error: "" };
+		} catch (error) {
+			this.ui.serverHistory = { total: 0, loading: false, error: (error as Error).message };
+		}
+	}
+
+	// ------------------------------------------------------------ settings and storage
+
+	saveSettings(): void {
+		const previousCache = this.store.cacheEnabled;
+		const clean = saveSettings(this.ui.settings);
+		Object.assign(this.ui.settings, clean);
+		this.store.cacheEnabled = clean.cacheServerData;
+		this.fetcher.reset();
+		if (previousCache && !clean.cacheServerData) this.toast("Server data will no longer be kept on this device");
+	}
+
+	async clearCache(): Promise<void> {
+		if (this.deps.db) await clearSyncCache(this.deps.db);
+		this.toast("Cached light data deleted", "ok");
+		void this.refreshStorage();
+	}
+
+	async refreshTileCount(): Promise<void> {
+		if (this.deps.db) this.ui.tiles.count = await countTiles(this.deps.db);
+	}
+
+	async refreshStorage(): Promise<void> {
+		const estimate = await storageEstimate();
+		this.ui.storage = estimate ? `${(estimate.usage / 1e6).toFixed(1)} MB used of ${(estimate.quota / 1e6).toFixed(0)} MB` : "unknown";
+	}
+
+	async downloadMap(): Promise<void> {
+		const db = this.deps.db;
+		const center = this.lastFix ?? { lat: this.map.map.getCenter().lat, lon: this.map.map.getCenter().lng };
+		if (!db) return;
+		const s = this.settings;
+		const tiles = tilesAround(center, s.tileRadiusKm, s.tileMinZoom, s.tileMaxZoom);
+		if (tiles.length > options.MAX_TILE_DOWNLOAD) {
+			this.toast(`${tiles.length} tiles needed, the limit is ${options.MAX_TILE_DOWNLOAD}: reduce the radius or the zoom`, "error");
+			return;
+		}
+		this.tileAbort = new AbortController();
+		this.ui.tiles = { ...this.ui.tiles, downloading: true, done: 0, total: tiles.length, failed: 0 };
+		const result = await downloadTiles(db, options.TILE_URL, tiles, (p) => Object.assign(this.ui.tiles, p), this.tileAbort.signal);
+		this.ui.tiles.downloading = false;
+		this.tileAbort = null;
+		await this.refreshTileCount();
+		void this.refreshStorage();
+		this.toast(`Map downloaded: ${result.done - result.failed}/${result.total} tiles`, result.failed ? "error" : "ok");
+	}
+
+	cancelDownload(): void {
+		this.tileAbort?.abort();
+	}
+
+	async clearMap(): Promise<void> {
+		if (this.deps.db) await clearTiles(this.deps.db);
+		await this.refreshTileCount();
+		this.toast("Downloaded map deleted", "ok");
+	}
+
+	recenter(): void {
+		this.settings.followPosition = true;
+		this.map.showTrip(null);
+		if (this.lastFix) this.map.center(this.lastFix);
+	}
+
+	// ------------------------------------------------------------ misc
+
+	setMode(mode: Mode): void {
+		this.ui.mode = mode;
+		if (mode === "circulation") this.ui.manualTargetId = null;
+		setTimeout(() => this.map.invalidate(), 50);
+	}
+
+	openPanel(panel: PanelName | null): void {
+		this.ui.panel = panel;
+		if (panel === "trips") void this.loadTrips();
+		if (panel === "history") void this.loadHistory();
+		if (panel === "settings") {
+			void this.refreshTileCount();
+			void this.refreshStorage();
+		}
+		if (panel === null) this.map.setHighlights([]);
+	}
+
+	openDots(): void {
+		const gps = this.deps.gps;
+		if (gps instanceof DotsGpsProvider) this.ui.dotsBlocked = !gps.openPage();
+	}
+
+	toast(text: string, kind: "info" | "ok" | "error" = "info"): void {
+		const id = ++this.toastId;
+		this.ui.toasts.push({ id, text, kind });
+		if (this.ui.toasts.length > 4) this.ui.toasts.shift();
+		setTimeout(() => {
+			const index = this.ui.toasts.findIndex((t) => t.id === id);
+			if (index >= 0) this.ui.toasts.splice(index, 1);
+		}, 3500);
+	}
+}
+
+/** The methods called from index.html. */
+export function createActions(c: Controller) {
+	return {
+		setMode: (mode: Mode) => c.setMode(mode),
+		open: (panel: PanelName | null) => c.openPanel(panel),
+		report: (type: EventType) => c.report(type),
+		reportOutage: (lightId: number, kind: number) => c.reportOutage(lightId, kind as OutageKind),
+		selectTarget: (id: number | null) => c.selectTarget(id),
+		startLink: (id: number | null) => c.startLink(id),
+		cancelLink: () => c.cancelLink(),
+		openPhases: (id: number) => c.openPhases(id),
+		addPhase: () => c.ui.phaseEditor && c.ui.phaseEditor.phaseCount++,
+		savePhases: () => c.savePhases(),
+		pickDestination: () => {
+			c.ui.nav.picking = !c.ui.nav.picking;
+			if (c.ui.nav.picking) c.toast("Tap the map to choose your destination");
+		},
+		stopNavigation: () => c.stopNavigation(),
+		toggleRecording: () => c.toggleRecording(),
+		showTrip: (id: string) => c.showTrip(id),
+		deleteTrip: (id: string) => c.deleteTrip(id),
+		saveSettings: () => c.saveSettings(),
+		clearCache: () => c.clearCache(),
+		downloadMap: () => c.downloadMap(),
+		cancelDownload: () => c.cancelDownload(),
+		clearMap: () => c.clearMap(),
+		recenter: () => c.recenter(),
+		openDots: () => c.openDots(),
+		copyUserId: () => navigator.clipboard?.writeText(c.ui.userId).then(() => c.toast("User id copied", "ok")),
+		EventType,
+	};
+}

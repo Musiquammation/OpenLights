@@ -1,0 +1,17 @@
+{
+	"version": "0.0.1",
+	"configurations": [
+		{
+			"name": "server",
+			"runtimeExecutable": "make",
+			"runtimeArgs": ["server", "debug"],
+			"port": 8020
+		},
+		{
+			"name": "client",
+			"runtimeExecutable": "make",
+			"runtimeArgs": ["client", "debug"],
+			"port": 5173
+		}
+	]
+}

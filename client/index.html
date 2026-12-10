@@ -1,11 +1,276 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OpenLights</title>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
+	<meta name="theme-color" content="#0f172a">
+	<title>OpenLights</title>
+	<!-- generated from the .env file by scripts/gen-options.mjs -->
+	<script src="/options.js"></script>
+	<script type="module" src="./entry.ts"></script>
 </head>
-<body>
-    
+<body x-data="openLights" x-cloak :class="'mode-' + ui.mode">
+	<div id="map" x-ignore></div>
+	<div id="fatal" hidden></div>
+
+	<!-- ============================================================ top bar -->
+	<header class="topbar">
+		<div class="segmented">
+			<button :class="{ active: ui.mode === 'circulation' }" @click="a.setMode('circulation')">Drive</button>
+			<button :class="{ active: ui.mode === 'training' }" @click="a.setMode('training')">Training</button>
+		</div>
+		<div class="status">
+			<span class="dot" :class="ui.online ? 'on' : 'off'" :title="ui.online ? 'server connected' : 'offline'"></span>
+			<span x-show="ui.pending > 0" class="badge" x-text="ui.pending + ' to send'"></span>
+			<span class="gps" :class="ui.gpsStatus" x-text="ui.gpsStatus === 'ok' ? ('±' + ui.accuracy + ' m') : ('GPS ' + ui.gpsStatus)" :title="ui.gpsMessage"></span>
+		</div>
+		<button class="icon" @click="a.open(ui.panel === 'menu' ? null : 'menu')" aria-label="menu">☰</button>
+	</header>
+
+	<div class="debugbar" x-show="ui.debug">
+		<span x-text="'DEBUG · ' + ui.gpsProviderName + ' · ×' + ui.timeSpeed + ' · ' + ui.clockText"></span>
+		<button x-show="ui.gpsProviderName === 'dots'" @click="a.openDots()" :class="{ blink: ui.dotsBlocked }">Open GPS simulator</button>
+	</div>
+
+	<!-- ============================================================ floating buttons -->
+	<div class="fab">
+		<button class="icon" @click="a.recenter()" :class="{ active: ui.settings.followPosition }" title="follow my position">◎</button>
+		<button class="icon" x-show="ui.mode === 'circulation'" @click="ui.nav.active ? a.stopNavigation() : a.pickDestination()" :class="{ active: ui.nav.active || ui.nav.picking }" title="navigation">
+			<span x-text="ui.nav.active ? '✕' : '⚑'"></span>
+		</button>
+		<button class="icon rec" @click="a.toggleRecording()" :class="{ active: ui.recording }" title="record the trip">●</button>
+	</div>
+
+	<div class="banner" x-show="ui.nav.picking">Tap the map to choose your destination</div>
+	<div class="banner" x-show="ui.nav.active">
+		<span x-text="'Navigation · ' + ui.nav.distanceKm + ' km left'"></span>
+	</div>
+	<div class="banner" x-show="ui.recording">
+		<span x-text="'● Recording · ' + ui.recordDistanceKm + ' km'"></span>
+	</div>
+	<div class="banner link" x-show="ui.link.active">
+		<span x-text="ui.link.firstId === null ? 'Tap the first light' : 'Tap the light synchronized with #' + ui.link.firstId"></span>
+		<button @click="a.cancelLink()">Cancel</button>
+	</div>
+
+	<!-- ============================================================ bottom card -->
+	<section class="card">
+		<div class="row">
+			<div class="speed">
+				<span class="value" x-text="ui.speedKmh"></span><span class="unit">km/h</span>
+			</div>
+
+			<template x-if="ui.target">
+				<div class="light" :class="ui.target.color">
+					<div class="disc">
+						<span x-text="ui.target.remainingS !== null ? ui.target.remainingS : '?'"></span>
+						<small x-show="ui.target.remainingS !== null">s</small>
+					</div>
+					<div class="info">
+						<div><b x-text="'#' + ui.target.id"></b> <span x-text="ui.target.distance + ' m'"></span>
+							<span class="muted" x-text="'from ' + ui.target.approach"></span>
+							<span class="tag" x-show="ui.target.manual">selected</span>
+						</div>
+						<div class="muted" x-show="ui.target.remainingS !== null" x-text="'then ' + ui.target.nextColor + (ui.target.cycleS ? ' · cycle ' + ui.target.cycleS + ' s' : '')"></div>
+					</div>
+				</div>
+			</template>
+			<template x-if="!ui.target">
+				<div class="light none"><div class="info muted">No traffic light ahead</div></div>
+			</template>
+		</div>
+
+		<!-- circulation: advice -->
+		<template x-if="ui.mode === 'circulation' && ui.target">
+			<div class="advice">
+				<template x-if="ui.target.ranges.length">
+					<div class="ranges" :class="{ ok: ui.target.speedOk, ko: ui.target.speedOk === false }">
+						<span class="label">Green at</span>
+						<span class="range" x-text="ui.target.ranges[0]"></span>
+						<span class="alt" x-show="ui.target.ranges[1]" x-text="'or ' + ui.target.ranges[1]"></span>
+						<span class="check" x-text="ui.target.speedOk ? '✓' : '✗'"></span>
+					</div>
+				</template>
+				<div class="hint" x-show="ui.target.hint" x-text="ui.target.hint"></div>
+				<div class="muted small" x-show="ui.target.lastSync" x-text="'Last sync: ' + ui.target.lastSync"></div>
+			</div>
+		</template>
+
+		<!-- training: report buttons -->
+		<template x-if="ui.mode === 'training'">
+			<div class="training">
+				<div class="muted small">The light just switched to:</div>
+				<div class="reports">
+					<button class="red" @click="a.report(a.EventType.SR)">Red</button>
+					<button class="orange" @click="a.report(a.EventType.SO)">Orange</button>
+					<button class="green" @click="a.report(a.EventType.SG)">Green</button>
+				</div>
+				<div class="tools">
+					<button @click="a.startLink(ui.target ? ui.target.id : null)">Link lights</button>
+					<button @click="ui.target ? a.openPhases(ui.target.id) : null" :disabled="!ui.target">Phases</button>
+					<button @click="ui.target ? a.reportOutage(ui.target.id, 0) : null" :disabled="!ui.target">Outage</button>
+					<button x-show="ui.manualTargetId !== null" @click="a.selectTarget(null)">Auto target</button>
+				</div>
+				<div class="muted small" x-show="ui.target && ui.target.lastSync" x-text="ui.target ? 'Last sync: ' + ui.target.lastSync : ''"></div>
+				<div class="muted small">Tap a light on the map to select it manually.</div>
+			</div>
+		</template>
+	</section>
+
+	<!-- ============================================================ panels -->
+	<div class="backdrop" x-show="ui.panel" @click="a.open(null)" x-transition.opacity></div>
+
+	<aside class="panel" x-show="ui.panel === 'menu'" x-transition>
+		<h2>OpenLights</h2>
+		<nav class="menu">
+			<button @click="a.open('settings')">⚙ Settings</button>
+			<button @click="a.open('history')">⟲ My synchronizations</button>
+			<button @click="a.open('trips')">⛖ Recorded trips</button>
+			<button @click="a.open('about')">ⓘ About</button>
+		</nav>
+		<p class="muted small" x-text="ui.lightsLoaded + ' lights known on this device'"></p>
+	</aside>
+
+	<aside class="panel" x-show="ui.panel === 'settings'" x-transition>
+		<h2><button class="back" @click="a.open('menu')">‹</button> Settings</h2>
+		<form @change="a.saveSettings()" @submit.prevent>
+			<fieldset>
+				<legend>Lights requested from the server</legend>
+				<label>Around an intersection <input type="number" min="20" step="10" x-model.number="ui.settings.intersectionRadius"> m</label>
+				<label>Along my route <input type="number" min="100" step="100" x-model.number="ui.settings.routeLookahead"> m</label>
+				<label>Straight ahead <input type="number" min="100" step="100" x-model.number="ui.settings.axisLookahead"> m</label>
+				<label class="check"><input type="checkbox" x-model="ui.settings.cacheServerData"> Keep synchronization data on this device (offline use)</label>
+			</fieldset>
+			<fieldset>
+				<legend>Driving</legend>
+				<label>Min advised speed <input type="number" min="1" x-model.number="ui.settings.minSpeedKmh"> km/h</label>
+				<label>Max advised speed <input type="number" min="5" x-model.number="ui.settings.maxSpeedKmh"> km/h</label>
+				<label class="check"><input type="checkbox" x-model="ui.settings.autoGreenOnPass"> Passing a light means it was green (send AG). Disable if you may run red lights.</label>
+				<label class="check"><input type="checkbox" x-model="ui.settings.followPosition"> Map follows my position</label>
+			</fieldset>
+			<fieldset>
+				<legend>Offline map</legend>
+				<label>Radius <input type="number" min="0.2" step="0.1" x-model.number="ui.settings.tileRadiusKm"> km</label>
+				<label>Zoom <input type="number" min="3" max="18" x-model.number="ui.settings.tileMinZoom"> to <input type="number" min="3" max="18" x-model.number="ui.settings.tileMaxZoom"></label>
+				<p class="muted small" x-text="ui.tiles.count + ' tiles stored'"></p>
+				<div class="buttons">
+					<button type="button" x-show="!ui.tiles.downloading" @click="a.downloadMap()">Download around me</button>
+					<button type="button" x-show="ui.tiles.downloading" @click="a.cancelDownload()" x-text="'Cancel (' + ui.tiles.done + '/' + ui.tiles.total + ')'"></button>
+					<button type="button" class="danger" @click="a.clearMap()">Delete map</button>
+				</div>
+				<progress x-show="ui.tiles.downloading" :max="ui.tiles.total" :value="ui.tiles.done"></progress>
+			</fieldset>
+			<fieldset>
+				<legend>Storage</legend>
+				<p class="muted small" x-text="ui.storage"></p>
+				<button type="button" class="danger" @click="a.clearCache()">Delete cached light data</button>
+			</fieldset>
+		</form>
+	</aside>
+
+	<aside class="panel" x-show="ui.panel === 'history'" x-transition>
+		<h2><button class="back" @click="a.open('menu')">‹</button> My synchronizations</h2>
+		<p class="muted small" x-show="ui.serverHistory && !ui.serverHistory.loading && !ui.serverHistory.error" x-text="ui.serverHistory ? ui.serverHistory.total + ' events stored on the server for this device' : ''"></p>
+		<p class="muted small" x-show="ui.serverHistory && ui.serverHistory.error" x-text="ui.serverHistory ? 'Server unreachable: ' + ui.serverHistory.error : ''"></p>
+		<p class="muted" x-show="ui.history.length === 0">Nothing yet. Use the Training mode to report lights.</p>
+		<table x-show="ui.history.length">
+			<thead><tr><th>Date</th><th>Event</th><th>Light</th><th></th></tr></thead>
+			<tbody>
+				<template x-for="(h, i) in ui.history" :key="i">
+					<tr><td x-text="h.date"></td><td x-text="h.type"></td><td x-text="'#' + h.lightId"></td><td x-text="h.synced ? '✓' : '…'" :title="h.synced ? 'sent' : 'waiting for the server'"></td></tr>
+				</template>
+			</tbody>
+		</table>
+	</aside>
+
+	<aside class="panel" x-show="ui.panel === 'trips'" x-transition>
+		<h2><button class="back" @click="a.open('menu')">‹</button> Recorded trips</h2>
+		<p class="muted" x-show="ui.trips.length === 0">No trip yet. Tap ● to record one.</p>
+		<template x-for="trip in ui.trips" :key="trip.id">
+			<div class="trip">
+				<div><b x-text="trip.date"></b></div>
+				<div class="muted small" x-text="trip.distanceKm + ' km · ' + trip.duration + ' · avg ' + trip.avgKmh + ' km/h · max ' + trip.maxKmh + ' km/h'"></div>
+				<div class="buttons">
+					<button @click="a.showTrip(trip.id)">Show</button>
+					<button class="danger" @click="a.deleteTrip(trip.id)">Delete</button>
+				</div>
+			</div>
+		</template>
+	</aside>
+
+	<aside class="panel" x-show="ui.panel === 'light'" x-transition>
+		<template x-if="ui.detail">
+			<div>
+				<h2><span class="swatch" :class="ui.detail.color"></span> Light #<span x-text="ui.detail.id"></span></h2>
+				<dl>
+					<dt>Approach</dt><dd x-text="ui.detail.approach"></dd>
+					<dt>Intersection</dt><dd x-text="'#' + ui.detail.intersectionId"></dd>
+					<dt>Rhythm</dt><dd x-text="ui.detail.schedule"></dd>
+					<dt>Confidence</dt><dd x-text="ui.detail.confidence"></dd>
+					<dt>Last sync</dt><dd x-text="ui.detail.lastSync || 'never'"></dd>
+					<dt>Events</dt><dd x-text="ui.detail.totalEvents"></dd>
+					<dt>Synchronized with</dt><dd x-text="ui.detail.partners.length ? ui.detail.partners.map(p => '#' + p).join(', ') : 'none'"></dd>
+					<dt>Outages</dt><dd x-text="ui.detail.outages.length ? ui.detail.outages.join(', ') : 'none'"></dd>
+					<dt>OSM node</dt><dd><a :href="'https://www.openstreetmap.org/node/' + ui.detail.osmNodeId" target="_blank" x-text="ui.detail.osmNodeId"></a></dd>
+				</dl>
+				<div class="buttons">
+					<button x-show="ui.mode === 'training'" @click="a.selectTarget(ui.detail.id)">Select as target</button>
+					<button @click="a.startLink(ui.detail.id)">Link with…</button>
+					<button @click="a.openPhases(ui.detail.id)">Intersection phases</button>
+				</div>
+				<div class="buttons">
+					<button class="danger" @click="a.reportOutage(ui.detail.id, 0)">Report: off</button>
+					<button class="danger" @click="a.reportOutage(ui.detail.id, 1)">Report: blinking</button>
+					<button class="danger" @click="a.reportOutage(ui.detail.id, 2)">Report: stuck</button>
+				</div>
+				<h3>Recent events</h3>
+				<table x-show="ui.detail.recent.length">
+					<tbody>
+						<template x-for="(e, i) in ui.detail.recent" :key="i">
+							<tr><td x-text="e.date"></td><td x-text="e.type"></td><td class="muted" x-text="e.user"></td></tr>
+						</template>
+					</tbody>
+				</table>
+			</div>
+		</template>
+	</aside>
+
+	<aside class="panel" x-show="ui.panel === 'phases'" x-transition>
+		<template x-if="ui.phaseEditor">
+			<div>
+				<h2>Intersection #<span x-text="ui.phaseEditor.intersectionId"></span></h2>
+				<p class="muted small">Give the same phase number to lights that are green together, in the order of the cycle (phase 1, then 2, …).</p>
+				<template x-for="light in ui.phaseEditor.lights" :key="light.id">
+					<label class="phase-row">
+						<span x-text="light.label"></span>
+						<select x-model.number="light.phase">
+							<template x-for="p in ui.phaseEditor.phaseCount" :key="p">
+								<option :value="p" x-text="'Phase ' + p" :selected="p === light.phase"></option>
+							</template>
+						</select>
+					</label>
+				</template>
+				<div class="buttons">
+					<button @click="a.addPhase()">Add a phase</button>
+					<button class="primary" @click="a.savePhases()">Save</button>
+				</div>
+			</div>
+		</template>
+	</aside>
+
+	<aside class="panel" x-show="ui.panel === 'about'" x-transition>
+		<h2><button class="back" @click="a.open('menu')">‹</button> About</h2>
+		<p>OpenLights predicts traffic lights from synchronizations shared by drivers.</p>
+		<p class="muted small">Device id (anonymous, 256 bits):</p>
+		<code class="userid" x-text="ui.userId" @click="a.copyUserId()"></code>
+		<p class="muted small">Map data © OpenStreetMap contributors. Routing by OSRM.</p>
+	</aside>
+
+	<!-- ============================================================ toasts -->
+	<div class="toasts">
+		<template x-for="t in ui.toasts" :key="t.id">
+			<div class="toast" :class="t.kind" x-text="t.text"></div>
+		</template>
+	</div>
 </body>
 </html>

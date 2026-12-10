@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>OpenLights · GPS simulator</title>
+	<script src="/options.js"></script>
+	<script type="module" src="./dots-entry.ts"></script>
+</head>
+<body class="dots" x-data="dots" x-cloak>
+	<div id="dots-map"></div>
+	<section class="dots-panel">
+		<h1>GPS simulator</h1>
+		<p class="muted small" x-show="!state.connected">Waiting for the app tab… (start it with GPS_PROVIDER=dots)</p>
+		<p class="muted small" x-show="state.connected">Click on the map to add the next point. The position follows the streets.</p>
+		<label>Speed <b x-text="state.kmh + ' km/h'"></b>
+			<input type="range" min="0" max="130" step="5" :value="state.kmh" @input="setSpeed($event.target.value)">
+		</label>
+		<div class="buttons">
+			<button @click="togglePause()" x-text="state.paused ? 'Resume' : 'Pause'"></button>
+			<button @click="clear()">Clear path</button>
+			<button @click="recenter()" :class="{ active: state.follow }">Follow</button>
+		</div>
+		<p class="muted small" x-text="'Remaining path: ' + state.remainingM + ' m · time ×' + state.timeSpeed"></p>
+	</section>
+</body>
+</html>

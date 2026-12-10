@@ -1,0 +1,157 @@
+// OpenLights client <-> server protocol.
+//
+// Transport: HTTP POST, body = serialized request message,
+// Content-Type: application/x-protobuf. Every endpoint is listed next to its
+// request/response pair. Dates are UNIX epoch milliseconds stored as double
+// (exact up to 2^53, avoids 64-bit integer handling in JavaScript).
+
+syntax = "proto3";
+
+package openlights;
+
+// ---------------------------------------------------------------- basics
+
+message LatLon {
+	double lat = 1;
+	double lon = 2;
+}
+
+enum LightEventType {
+	SR = 0; // switched to red
+	SG = 1; // switched to green
+	AR = 2; // at red: seen red (never sent, kept for completeness)
+	AG = 3; // at green: seen green (sent automatically when passing a light)
+	SO = 4; // switched to orange (extension: lets the user mark the amber phase)
+}
+
+message LightEvent {
+	uint32 light_id = 1;
+	double date_ms = 2;
+	LightEventType type = 3;
+	string user_id = 4; // 64 hex chars (256 bits)
+}
+
+// A traffic light seen from one approach direction.
+// The same OSM signal node yields one Light per approach.
+message Light {
+	uint32 id = 1;
+	int64 osm_node_id = 2;
+	LatLon position = 3;
+	// Bearing (degrees, 0 = north, clockwise) of the traffic this light faces.
+	// Negative when unknown.
+	double approach_bearing = 4;
+	uint32 intersection_id = 5;
+	repeated LightEvent events = 6; // most recent events, sorted by date
+	uint32 total_events = 7; // number of events the server has for this light
+	repeated Outage outages = 8; // open outage reports
+}
+
+message Intersection {
+	uint32 id = 1;
+	LatLon center = 2;
+	repeated PhaseOrder phases = 3; // most recent order declared by a user
+}
+
+// Lights that are exactly synchronized (same cycle, same switch dates).
+message SyncGroup {
+	uint32 id = 1;
+	repeated uint32 light_ids = 2;
+	string user_id = 3;
+	double date_ms = 4;
+}
+
+// One phase of an intersection: lights that are green together.
+message Phase {
+	repeated uint32 light_ids = 1;
+}
+
+// Ordered sequence of phases of an intersection (e.g. east-west, then north, then south).
+message PhaseOrder {
+	uint32 intersection_id = 1;
+	repeated Phase phases = 2;
+	string user_id = 3;
+	double date_ms = 4;
+}
+
+enum OutageKind {
+	OFF = 0;      // light is dark
+	BLINKING = 1; // blinking orange
+	STUCK = 2;    // stuck on one color
+	OTHER = 3;
+}
+
+message Outage {
+	uint32 light_id = 1;
+	OutageKind kind = 2;
+	string user_id = 3;
+	double date_ms = 4;
+	bool resolved = 5;
+}
+
+// ---------------------------------------------------------------- queries
+
+message Circle {
+	LatLon center = 1;
+	double radius_m = 2;
+}
+
+// Polyline with a lateral tolerance: used for "along my route" and
+// "straight ahead on my axis" queries.
+message Corridor {
+	repeated LatLon points = 1;
+	double width_m = 2;
+}
+
+// POST /api/lights/query
+message LightsQuery {
+	oneof area {
+		Circle circle = 1;
+		Corridor corridor = 2;
+	}
+	uint32 max_events_per_light = 3; // 0 = server default
+}
+
+message LightsResponse {
+	repeated Light lights = 1;
+	repeated Intersection intersections = 2;
+	repeated SyncGroup groups = 3;
+	double server_time_ms = 4;
+}
+
+// POST /api/events
+message EventBatch {
+	repeated LightEvent events = 1;
+}
+
+message Ack {
+	bool ok = 1;
+	uint32 accepted = 2;
+	string message = 3;
+	uint32 id = 4; // id of the created object, when relevant
+}
+
+// POST /api/users/events : the synchronizations done by one user
+message UserEventsRequest {
+	string user_id = 1;
+	uint32 limit = 2;
+}
+
+message UserEventsResponse {
+	repeated LightEvent events = 1;
+	uint32 total = 2;
+}
+
+// POST /api/groups (request = SyncGroup without id) -> Ack
+// POST /api/phases (request = PhaseOrder)          -> Ack
+// POST /api/outages (request = Outage)             -> Ack
+
+// POST /api/health
+message HealthRequest {}
+
+message HealthResponse {
+	string version = 1;
+	double server_time_ms = 2;
+	uint32 lights = 3;
+	uint32 events = 4;
+	double time_speed = 5;
+}

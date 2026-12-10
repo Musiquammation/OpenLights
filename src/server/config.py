@@ -1,0 +1,92 @@
+"""Loads the OpenLights .env file (same section rules as scripts/env.mjs)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+SECTIONS = ("SHARED", "SERVER", "CLIENT")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def convert_value(raw: str):
+	value = raw.strip()
+	if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+		value = value[1:-1]
+	if re.fullmatch(r"-?\d+", value):
+		return int(value)
+	if re.fullmatch(r"-?\d+\.\d+", value):
+		return float(value)
+	if value in ("true", "false"):
+		return value == "true"
+	return value
+
+
+def parse_env(text: str) -> dict[str, dict]:
+	result: dict[str, dict] = {name: {} for name in SECTIONS}
+	section = "SHARED"
+	for line in text.splitlines():
+		trimmed = line.strip()
+		header = re.fullmatch(r"#\s*([A-Z]+)\s*", trimmed)
+		if header and header.group(1) in SECTIONS:
+			section = header.group(1)
+			continue
+		if not trimmed or trimmed.startswith("#") or "=" not in trimmed:
+			continue
+		key, raw = trimmed.split("=", 1)
+		result[section][key.strip()] = convert_value(raw)
+	return result
+
+
+@dataclass
+class Config:
+	port: int = 8020
+	host: str = "0.0.0.0"
+	time_speed: float = 1.0
+	db_path: Path = REPO_ROOT / "data" / "openlights.sqlite"
+	osm_import_bbox: tuple[float, float, float, float] = (48.845, 2.330, 48.870, 2.370)
+	overpass_url: str = "https://overpass-api.de/api/interpreter"
+	events_per_light: int = 60
+	intersection_cluster_m: float = 35.0
+	max_intersection_radius: float = 400.0
+	max_route_lookahead: float = 3000.0
+	max_axis_lookahead: float = 1500.0
+	# CLIENT values the server may need in debug mode (seeding around the start position)
+	dots_start: tuple[float, float] | None = None
+	raw: dict = field(default_factory=dict)
+
+	@property
+	def max_corridor_length(self) -> float:
+		return max(self.max_route_lookahead, self.max_axis_lookahead)
+
+
+def _floats(value, count: int) -> tuple[float, ...]:
+	parts = tuple(float(part) for part in str(value).split(","))
+	if len(parts) != count:
+		raise ValueError(f"expected {count} comma-separated numbers, got {value!r}")
+	return parts
+
+
+def load_config(env_path: str | Path | None = None) -> Config:
+	path = Path(env_path) if env_path else REPO_ROOT / ".env"
+	sections = parse_env(path.read_text(encoding="utf8")) if path.exists() else parse_env("")
+	shared, server, client = sections["SHARED"], sections["SERVER"], sections["CLIENT"]
+	cfg = Config(raw=sections)
+	cfg.port = int(shared.get("PORT", cfg.port))
+	cfg.time_speed = float(shared.get("TIME_SPEED", cfg.time_speed))
+	cfg.max_intersection_radius = float(shared.get("MAX_INTERSECTION_RADIUS", cfg.max_intersection_radius))
+	cfg.max_route_lookahead = float(shared.get("MAX_ROUTE_LOOKAHEAD", cfg.max_route_lookahead))
+	cfg.max_axis_lookahead = float(shared.get("MAX_AXIS_LOOKAHEAD", cfg.max_axis_lookahead))
+	cfg.host = str(server.get("HOST", cfg.host))
+	if "DB_PATH" in server:
+		db_path = Path(str(server["DB_PATH"]))
+		cfg.db_path = db_path if db_path.is_absolute() else REPO_ROOT / db_path
+	if "OSM_IMPORT_BBOX" in server:
+		cfg.osm_import_bbox = _floats(server["OSM_IMPORT_BBOX"], 4)  # type: ignore[assignment]
+	cfg.overpass_url = str(server.get("OVERPASS_URL", cfg.overpass_url))
+	cfg.events_per_light = int(server.get("EVENTS_PER_LIGHT", cfg.events_per_light))
+	cfg.intersection_cluster_m = float(server.get("INTERSECTION_CLUSTER_M", cfg.intersection_cluster_m))
+	if "GPS_DOTS_STARTPOS" in client:
+		cfg.dots_start = _floats(client["GPS_DOTS_STARTPOS"], 2)  # type: ignore[assignment]
+	return cfg

@@ -1,0 +1,87 @@
+// Section 1: options, relative clock, user id, geodesy, .env parsing.
+import { describe, expect, it } from "vitest";
+import { Clock, clock } from "@/client/app/clock";
+import { angleDiff, bearing, destination, haversine, pointAlong, polylineLength, projectOnPolyline, slicePolyline } from "@/client/app/geo";
+import { options, parseLatLon } from "@/client/app/options";
+import { generateUserId, getUserId, USER_ID_KEY } from "@/client/app/userId";
+// @ts-ignore -- plain JS module
+import { parseEnv } from "../../../../scripts/env.mjs";
+
+describe("options", () => {
+	it("reads window.OPTIONS over the defaults", () => {
+		expect(options.TIME_SPEED).toBe(10);
+		expect(options.TILE_URL).toContain("{z}");
+		expect(parseLatLon(" 48.1 , 2.5")).toEqual({ lat: 48.1, lon: 2.5 });
+		expect(() => parseLatLon("nope")).toThrow();
+	});
+});
+
+describe("clock", () => {
+	it("runs TIME_SPEED times faster than real time", () => {
+		let real = 1_000_000;
+		const c = new Clock(10, () => real);
+		expect(c.now()).toBe(1_000_000);
+		real += 1000; // one real second
+		expect(c.now()).toBe(1_000_000 + 10_000); // ten app seconds
+		expect(c.toReal(10_000)).toBe(1000);
+		expect(c.toSim(1000)).toBe(10_000);
+	});
+
+	it("global clock uses the options", () => {
+		expect(clock.speed).toBe(options.TIME_SPEED);
+	});
+
+	it("rejects invalid speeds", () => {
+		expect(() => new Clock(0)).toThrow();
+	});
+});
+
+describe("user id", () => {
+	it("is 256 random bits in hex, stored on first start", () => {
+		localStorage.removeItem(USER_ID_KEY);
+		const id = getUserId();
+		expect(id).toMatch(/^[0-9a-f]{64}$/);
+		expect(localStorage.getItem(USER_ID_KEY)).toBe(id);
+		expect(getUserId()).toBe(id);
+		expect(generateUserId()).not.toBe(id);
+	});
+
+	it("replaces a corrupted id", () => {
+		localStorage.setItem(USER_ID_KEY, "corrupted");
+		expect(getUserId()).toMatch(/^[0-9a-f]{64}$/);
+	});
+});
+
+describe("geo", () => {
+	const a = { lat: 48.85, lon: 2.35 };
+	it("distances and bearings", () => {
+		expect(haversine(a, { lat: 48.851, lon: 2.35 })).toBeCloseTo(111.2, 0);
+		expect(bearing(a, { lat: 48.86, lon: 2.35 })).toBeCloseTo(0, 1);
+		expect(bearing(a, { lat: 48.85, lon: 2.36 })).toBeCloseTo(90, 0);
+		expect(angleDiff(350, 10)).toBe(20);
+		const b = destination(a, 90, 500);
+		expect(haversine(a, b)).toBeCloseTo(500, 0);
+	});
+
+	it("polylines", () => {
+		const line = [a, destination(a, 0, 100), destination(destination(a, 0, 100), 90, 100)];
+		expect(polylineLength(line)).toBeCloseTo(200, 0);
+		const p = projectOnPolyline(destination(destination(a, 0, 50), 90, 10), line);
+		expect(p.along).toBeCloseTo(50, 0);
+		expect(p.offset).toBeCloseTo(10, 0);
+		const slice = slicePolyline(line, 50, 100);
+		expect(polylineLength(slice)).toBeCloseTo(100, 0);
+		const { point, bearing: heading } = pointAlong(line, 150);
+		expect(haversine(point, line[1])).toBeCloseTo(50, 0);
+		expect(heading).toBeCloseTo(90, 0);
+	});
+});
+
+describe(".env parsing", () => {
+	it("splits SHARED / SERVER / CLIENT and converts values", () => {
+		const env = parseEnv("A=1\n# SERVER\nB=x\n# CLIENT\nC=true\nD=\"q\"\n# a comment\nE=1.5");
+		expect(env.SHARED).toEqual({ A: 1 });
+		expect(env.SERVER).toEqual({ B: "x" });
+		expect(env.CLIENT).toEqual({ C: true, D: "q", E: 1.5 });
+	});
+});

@@ -1,0 +1,385 @@
+"""SQLite storage of the server.
+
+Every event ever received is kept (date, type, user) for each light: the
+statistical method will be built on top of the complete history later.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import geo
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+	key TEXT PRIMARY KEY,
+	value TEXT
+);
+CREATE TABLE IF NOT EXISTS intersections (
+	id INTEGER PRIMARY KEY,
+	lat REAL NOT NULL,
+	lon REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lights (
+	id INTEGER PRIMARY KEY,
+	osm_node_id INTEGER NOT NULL,
+	lat REAL NOT NULL,
+	lon REAL NOT NULL,
+	-- bearing of the approaching traffic, -1 when unknown
+	approach_bearing REAL NOT NULL,
+	-- rounded bearing, part of the identity of a light across imports
+	approach_key INTEGER NOT NULL,
+	intersection_id INTEGER REFERENCES intersections(id),
+	UNIQUE (osm_node_id, approach_key)
+);
+CREATE INDEX IF NOT EXISTS lights_position ON lights(lat, lon);
+CREATE TABLE IF NOT EXISTS events (
+	id INTEGER PRIMARY KEY,
+	light_id INTEGER NOT NULL REFERENCES lights(id),
+	date_ms REAL NOT NULL,
+	type INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	received_ms REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_light ON events(light_id, date_ms);
+CREATE INDEX IF NOT EXISTS events_user ON events(user_id, date_ms);
+-- the client outbox may send the same event twice: deduplicate
+CREATE UNIQUE INDEX IF NOT EXISTS events_unique ON events(light_id, date_ms, type, user_id);
+CREATE TABLE IF NOT EXISTS sync_groups (
+	id INTEGER PRIMARY KEY,
+	user_id TEXT NOT NULL,
+	date_ms REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_group_lights (
+	group_id INTEGER NOT NULL REFERENCES sync_groups(id),
+	light_id INTEGER NOT NULL REFERENCES lights(id),
+	PRIMARY KEY (group_id, light_id)
+);
+CREATE INDEX IF NOT EXISTS sync_group_lights_light ON sync_group_lights(light_id);
+CREATE TABLE IF NOT EXISTS phase_orders (
+	id INTEGER PRIMARY KEY,
+	intersection_id INTEGER NOT NULL REFERENCES intersections(id),
+	-- JSON list of lists of light ids, in phase order
+	phases TEXT NOT NULL,
+	user_id TEXT NOT NULL,
+	date_ms REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outages (
+	id INTEGER PRIMARY KEY,
+	light_id INTEGER NOT NULL REFERENCES lights(id),
+	kind INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	date_ms REAL NOT NULL,
+	resolved INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS outages_light ON outages(light_id);
+"""
+
+
+@dataclass
+class LightRow:
+	id: int
+	osm_node_id: int
+	lat: float
+	lon: float
+	approach_bearing: float
+	intersection_id: int
+
+
+@dataclass
+class EventRow:
+	light_id: int
+	date_ms: float
+	type: int
+	user_id: str
+
+
+def now_ms() -> float:
+	return time.time() * 1000
+
+
+class Database:
+	"""Thread-safe access: one sqlite connection per thread."""
+
+	def __init__(self, path: str | Path):
+		self.path = str(path)
+		if self.path != ":memory:":
+			Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+		self._local = threading.local()
+		self._memory_connection: sqlite3.Connection | None = None
+		self._connections: list[sqlite3.Connection] = []
+		self._lock = threading.Lock()
+		with self.connection() as c:
+			c.executescript(SCHEMA)
+
+	def connection(self) -> sqlite3.Connection:
+		if self.path == ":memory:":
+			# A single shared connection, otherwise every thread gets an empty database
+			if self._memory_connection is None:
+				self._memory_connection = sqlite3.connect(":memory:", check_same_thread=False)
+			return self._memory_connection
+		c = getattr(self._local, "connection", None)
+		if c is None:
+			c = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
+			c.execute("PRAGMA journal_mode=WAL")
+			c.execute("PRAGMA foreign_keys=ON")
+			self._local.connection = c
+			with self._lock:
+				self._connections.append(c)
+		return c
+
+	def release(self) -> None:
+		"""Closes the connection of the current thread (the HTTP server uses one thread per request)."""
+		c = getattr(self._local, "connection", None)
+		if c is None:
+			return
+		self._local.connection = None
+		with self._lock:
+			if c in self._connections:
+				self._connections.remove(c)
+		c.close()
+
+	def close(self) -> None:
+		"""Closes every connection opened by any thread."""
+		with self._lock:
+			for c in self._connections:
+				c.close()
+			self._connections.clear()
+		if self._memory_connection is not None:
+			self._memory_connection.close()
+			self._memory_connection = None
+		self._local = threading.local()
+
+	# ------------------------------------------------------------ meta
+
+	def get_meta(self, key: str) -> str | None:
+		row = self.connection().execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+		return row[0] if row else None
+
+	def set_meta(self, key: str, value: str) -> None:
+		with self.connection() as c:
+			c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (key, value))
+
+	# ------------------------------------------------------------ lights
+
+	def count_lights(self) -> int:
+		return self.connection().execute("SELECT COUNT(*) FROM lights").fetchone()[0]
+
+	def count_events(self) -> int:
+		return self.connection().execute("SELECT COUNT(*) FROM events").fetchone()[0]
+
+	def upsert_light(self, osm_node_id: int, lat: float, lon: float, approach_bearing: float) -> int:
+		"""Inserts a light if it does not exist yet; returns its id (stable across imports)."""
+		key = -1 if approach_bearing < 0 else round(approach_bearing) % 360
+		c = self.connection()
+		row = c.execute(
+			"SELECT id FROM lights WHERE osm_node_id = ? AND approach_key = ?", (osm_node_id, key)
+		).fetchone()
+		if row:
+			c.execute("UPDATE lights SET lat = ?, lon = ? WHERE id = ?", (lat, lon, row[0]))
+			return row[0]
+		cursor = c.execute(
+			"INSERT INTO lights(osm_node_id, lat, lon, approach_bearing, approach_key) VALUES (?, ?, ?, ?, ?)",
+			(osm_node_id, lat, lon, approach_bearing, key),
+		)
+		return int(cursor.lastrowid or 0)
+
+	def lights_in_bbox(self, south: float, west: float, north: float, east: float) -> list[LightRow]:
+		rows = self.connection().execute(
+			"SELECT id, osm_node_id, lat, lon, approach_bearing, COALESCE(intersection_id, 0) FROM lights "
+			"WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
+			(south, north, west, east),
+		).fetchall()
+		return [LightRow(*row) for row in rows]
+
+	def lights_by_ids(self, ids: list[int]) -> list[LightRow]:
+		if not ids:
+			return []
+		marks = ",".join("?" * len(ids))
+		rows = self.connection().execute(
+			"SELECT id, osm_node_id, lat, lon, approach_bearing, COALESCE(intersection_id, 0) "
+			f"FROM lights WHERE id IN ({marks})",
+			ids,
+		).fetchall()
+		return [LightRow(*row) for row in rows]
+
+	def light_exists(self, light_id: int) -> bool:
+		return self.connection().execute("SELECT 1 FROM lights WHERE id = ?", (light_id,)).fetchone() is not None
+
+	def lights_in_circle(self, lat: float, lon: float, radius: float) -> list[LightRow]:
+		south, west, north, east = geo.bbox_around([(lat, lon)], radius)
+		return [
+			light
+			for light in self.lights_in_bbox(south, west, north, east)
+			if geo.haversine(lat, lon, light.lat, light.lon) <= radius
+		]
+
+	def lights_in_corridor(self, points: list[tuple[float, float]], width: float) -> list[LightRow]:
+		if len(points) == 1:
+			return self.lights_in_circle(points[0][0], points[0][1], width)
+		south, west, north, east = geo.bbox_around(points, width)
+		segments = list(zip(points, points[1:]))
+		return [
+			light
+			for light in self.lights_in_bbox(south, west, north, east)
+			if any(geo.distance_to_segment(light.lat, light.lon, a, b) <= width for a, b in segments)
+		]
+
+	# ------------------------------------------------------------ intersections
+
+	def assign_intersections(self, cluster_m: float) -> int:
+		"""Gives an intersection to every light that has none. Returns the number of created intersections."""
+		c = self.connection()
+		created = 0
+		centers: dict[int, tuple[float, float]] = {
+			row[0]: (row[1], row[2]) for row in c.execute("SELECT id, lat, lon FROM intersections")
+		}
+		# Grid hashing: cells of ~cluster_m so only neighbor cells are compared
+		cell = cluster_m / 111_000
+
+		def key(lat: float, lon: float) -> tuple[int, int]:
+			return int(lat // cell), int(lon // cell)
+
+		grid: dict[tuple[int, int], list[int]] = {}
+		for iid, (lat, lon) in centers.items():
+			grid.setdefault(key(lat, lon), []).append(iid)
+
+		orphans = c.execute("SELECT id, lat, lon FROM lights WHERE intersection_id IS NULL ORDER BY id").fetchall()
+		for light_id, lat, lon in orphans:
+			ki, kj = key(lat, lon)
+			best, best_d = None, cluster_m
+			for di in (-1, 0, 1):
+				for dj in (-1, 0, 1):
+					for iid in grid.get((ki + di, kj + dj), []):
+						d = geo.haversine(lat, lon, *centers[iid])
+						if d <= best_d:
+							best, best_d = iid, d
+			if best is None:
+				best = int(c.execute("INSERT INTO intersections(lat, lon) VALUES (?, ?)", (lat, lon)).lastrowid or 0)
+				centers[best] = (lat, lon)
+				grid.setdefault((ki, kj), []).append(best)
+				created += 1
+			c.execute("UPDATE lights SET intersection_id = ? WHERE id = ?", (best, light_id))
+		c.commit()
+		return created
+
+	def intersections_by_ids(self, ids: list[int]) -> list[tuple[int, float, float]]:
+		if not ids:
+			return []
+		marks = ",".join("?" * len(ids))
+		return self.connection().execute(
+			f"SELECT id, lat, lon FROM intersections WHERE id IN ({marks})", ids
+		).fetchall()
+
+	def intersection_exists(self, intersection_id: int) -> bool:
+		return (
+			self.connection().execute("SELECT 1 FROM intersections WHERE id = ?", (intersection_id,)).fetchone()
+			is not None
+		)
+
+	def intersection_light_ids(self, intersection_id: int) -> set[int]:
+		rows = self.connection().execute("SELECT id FROM lights WHERE intersection_id = ?", (intersection_id,))
+		return {row[0] for row in rows}
+
+	# ------------------------------------------------------------ events
+
+	def add_events(self, events: list[EventRow]) -> int:
+		"""Stores events, ignoring duplicates. Returns the number of new events."""
+		received = now_ms()
+		c = self.connection()
+		before = c.total_changes
+		with c:
+			c.executemany(
+				"INSERT OR IGNORE INTO events(light_id, date_ms, type, user_id, received_ms) VALUES (?, ?, ?, ?, ?)",
+				[(e.light_id, e.date_ms, e.type, e.user_id, received) for e in events],
+			)
+		return c.total_changes - before
+
+	def recent_events(self, light_id: int, limit: int) -> list[EventRow]:
+		rows = self.connection().execute(
+			"SELECT light_id, date_ms, type, user_id FROM events WHERE light_id = ? ORDER BY date_ms DESC LIMIT ?",
+			(light_id, limit),
+		).fetchall()
+		return [EventRow(*row) for row in reversed(rows)]
+
+	def count_light_events(self, light_id: int) -> int:
+		return self.connection().execute("SELECT COUNT(*) FROM events WHERE light_id = ?", (light_id,)).fetchone()[0]
+
+	def user_events(self, user_id: str, limit: int) -> tuple[list[EventRow], int]:
+		c = self.connection()
+		rows = c.execute(
+			"SELECT light_id, date_ms, type, user_id FROM events WHERE user_id = ? ORDER BY date_ms DESC LIMIT ?",
+			(user_id, limit),
+		).fetchall()
+		total = c.execute("SELECT COUNT(*) FROM events WHERE user_id = ?", (user_id,)).fetchone()[0]
+		return [EventRow(*row) for row in rows], total
+
+	# ------------------------------------------------------------ groups, phases, outages
+
+	def add_group(self, light_ids: list[int], user_id: str, date_ms: float) -> int:
+		c = self.connection()
+		with c:
+			gid = int(c.execute("INSERT INTO sync_groups(user_id, date_ms) VALUES (?, ?)", (user_id, date_ms)).lastrowid or 0)
+			c.executemany(
+				"INSERT OR IGNORE INTO sync_group_lights(group_id, light_id) VALUES (?, ?)",
+				[(gid, lid) for lid in light_ids],
+			)
+		return gid
+
+	def groups_of_lights(self, light_ids: list[int]) -> list[tuple[int, list[int], str, float]]:
+		if not light_ids:
+			return []
+		c = self.connection()
+		marks = ",".join("?" * len(light_ids))
+		group_ids = [
+			row[0]
+			for row in c.execute(f"SELECT DISTINCT group_id FROM sync_group_lights WHERE light_id IN ({marks})", light_ids)
+		]
+		result = []
+		for gid in group_ids:
+			user_id, date_ms = c.execute("SELECT user_id, date_ms FROM sync_groups WHERE id = ?", (gid,)).fetchone()
+			members = [row[0] for row in c.execute("SELECT light_id FROM sync_group_lights WHERE group_id = ?", (gid,))]
+			result.append((gid, members, user_id, date_ms))
+		return result
+
+	def add_phase_order(self, intersection_id: int, phases: list[list[int]], user_id: str, date_ms: float) -> int:
+		with self.connection() as c:
+			return int(
+				c.execute(
+					"INSERT INTO phase_orders(intersection_id, phases, user_id, date_ms) VALUES (?, ?, ?, ?)",
+					(intersection_id, json.dumps(phases), user_id, date_ms),
+				).lastrowid
+				or 0
+			)
+
+	def latest_phase_order(self, intersection_id: int) -> tuple[list[list[int]], str, float] | None:
+		row = self.connection().execute(
+			"SELECT phases, user_id, date_ms FROM phase_orders WHERE intersection_id = ? ORDER BY date_ms DESC LIMIT 1",
+			(intersection_id,),
+		).fetchone()
+		return (json.loads(row[0]), row[1], row[2]) if row else None
+
+	def add_outage(self, light_id: int, kind: int, user_id: str, date_ms: float) -> int:
+		with self.connection() as c:
+			return int(
+				c.execute(
+					"INSERT INTO outages(light_id, kind, user_id, date_ms) VALUES (?, ?, ?, ?)",
+					(light_id, kind, user_id, date_ms),
+				).lastrowid
+				or 0
+			)
+
+	def open_outages(self, light_id: int) -> list[tuple[int, int, str, float]]:
+		return self.connection().execute(
+			"SELECT light_id, kind, user_id, date_ms FROM outages WHERE light_id = ? AND resolved = 0 ORDER BY date_ms",
+			(light_id,),
+		).fetchall()
+
+	def resolve_outages(self, light_id: int) -> None:
+		with self.connection() as c:
+			c.execute("UPDATE outages SET resolved = 1 WHERE light_id = ?", (light_id,))

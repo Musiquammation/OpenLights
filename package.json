@@ -1,0 +1,33 @@
+{
+	"name": "openlights",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Traffic light timing predictor and crowd-sourced light synchronization.",
+	"scripts": {
+		"dev": "vite",
+		"build": "vite build",
+		"checklang": "tsc --noEmit -p tsconfig.json",
+		"test": "vitest run"
+	},
+	"dependencies": {
+		"@capacitor/android": "^8.6.3",
+		"@capacitor/core": "^8.6.3",
+		"@capacitor/geolocation": "^8.2.6",
+		"alpinejs": "^3.17.6",
+		"idb": "^8.0.4",
+		"leaflet": "^1.9.4",
+		"protobufjs": "^8.8.1"
+	},
+	"devDependencies": {
+		"@capacitor/cli": "^8.6.3",
+		"@types/alpinejs": "^3.17.0",
+		"@types/leaflet": "^1.9.23",
+		"@types/node": "^26.6.12",
+		"fake-indexeddb": "^6.2.9",
+		"happy-dom": "^21.0.4",
+		"typescript": "^7.0.2",
+		"vite": "^8.4.2",
+		"vitest": "^5.1.2"
+	}
+}

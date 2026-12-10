@@ -1,5 +1,17 @@
 draft/
 dist/
-.env
+node_modules/
+.venv/
+data/
+android/app/build/
+android/build/
+android/.gradle/
 
+# environment (only .env.example is versioned)
+.env
+.env.prod
+
+# generated
 client/options.js
+client/public/protocols
+src/server/generated/

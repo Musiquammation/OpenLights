@@ -1,0 +1,120 @@
+// Reactive UI state (wrapped by Alpine.reactive in startApp). Only plain data
+// here: Leaflet objects and providers stay in the controller.
+
+import type { Confidence, LightColor } from "@/client/app/model/prediction";
+import type { Settings } from "@/client/app/storage/settings";
+
+export type Mode = "circulation" | "training";
+export type PanelName = "menu" | "settings" | "history" | "trips" | "light" | "phases" | "about";
+
+export interface TargetView {
+	id: number;
+	distance: number;
+	color: LightColor;
+	remainingS: number | null;
+	nextColor: LightColor;
+	confidence: Confidence;
+	cycleS: number | null;
+	/** formatted speed ranges reaching a green light, best first */
+	ranges: string[];
+	/** whether the current speed is inside the first range */
+	speedOk: boolean | null;
+	hint: string;
+	approach: string;
+	lastSync: string | null;
+	totalEvents: number;
+	manual: boolean;
+}
+
+export interface LightDetail {
+	id: number;
+	intersectionId: number;
+	approach: string;
+	osmNodeId: number;
+	totalEvents: number;
+	color: LightColor;
+	confidence: Confidence;
+	schedule: string;
+	lastSync: string | null;
+	partners: number[];
+	outages: string[];
+	recent: Array<{ date: string; type: string; user: string }>;
+}
+
+export interface Toast {
+	id: number;
+	text: string;
+	kind: "info" | "ok" | "error";
+}
+
+export interface UiState {
+	ready: boolean;
+	mode: Mode;
+	panel: PanelName | null;
+	speedKmh: number;
+	gpsStatus: string;
+	gpsMessage: string;
+	accuracy: number;
+	online: boolean;
+	pending: number;
+	lightsLoaded: number;
+	target: TargetView | null;
+	manualTargetId: number | null;
+	nav: { active: boolean; picking: boolean; distanceKm: number | null; computing: boolean };
+	recording: boolean;
+	recordDistanceKm: number;
+	settings: Settings;
+	history: Array<{ date: string; type: string; lightId: number; synced: boolean }>;
+	serverHistory: { total: number; loading: boolean; error: string } | null;
+	trips: Array<{ id: string; date: string; distanceKm: string; duration: string; maxKmh: number; avgKmh: number }>;
+	detail: LightDetail | null;
+	link: { active: boolean; firstId: number | null };
+	phaseEditor: { intersectionId: number; lights: Array<{ id: number; label: string; phase: number }>; phaseCount: number } | null;
+	tiles: { count: number; downloading: boolean; done: number; total: number; failed: number };
+	storage: string;
+	toasts: Toast[];
+	dotsBlocked: boolean;
+	userId: string;
+	userIdShort: string;
+	debug: boolean;
+	timeSpeed: number;
+	gpsProviderName: string;
+	clockText: string;
+}
+
+export function createUiState(settings: Settings, userId: string, userIdShort: string, debug: boolean, timeSpeed: number, gpsProviderName: string): UiState {
+	return {
+		ready: false,
+		mode: "circulation",
+		panel: null,
+		speedKmh: 0,
+		gpsStatus: "idle",
+		gpsMessage: "",
+		accuracy: 0,
+		online: false,
+		pending: 0,
+		lightsLoaded: 0,
+		target: null,
+		manualTargetId: null,
+		nav: { active: false, picking: false, distanceKm: null, computing: false },
+		recording: false,
+		recordDistanceKm: 0,
+		settings,
+		history: [],
+		serverHistory: null,
+		trips: [],
+		detail: null,
+		link: { active: false, firstId: null },
+		phaseEditor: null,
+		tiles: { count: 0, downloading: false, done: 0, total: 0, failed: 0 },
+		storage: "",
+		toasts: [],
+		dotsBlocked: false,
+		userId,
+		userIdShort,
+		debug,
+		timeSpeed,
+		gpsProviderName,
+		clockText: "",
+	};
+}

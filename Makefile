@@ -1,4 +1,42 @@
-.PHONY: test
+# OpenLights
+#
+# make does not accept "-flag" arguments after a target, so pass them after "--"
+# or without the dash (both forms are equivalent):
+#   make client -- -debug        make client debug
+#   make server -- -debug        make server debug      (also: import)
+#   make checklang
+#   make check                   every test section
+#   make check -- -last          make check last
+#   make check -- -section 3     make check section 3
+#   make android build
+#   make test                    the draft experiment (draft/test.py)
+
+ARGS := $(filter-out $(firstword $(MAKECMDGOALS)),$(MAKECMDGOALS))
+
+.PHONY: client server checklang check android test install
+
+client:
+	@bash scripts/client.sh $(ARGS)
+
+server:
+	@bash scripts/server.sh $(ARGS)
+
+checklang:
+	@bash scripts/checklang.sh
+
+check:
+	@bash scripts/check.sh $(ARGS)
+
+android:
+	@bash scripts/android.sh $(ARGS)
+
+install:
+	@npm install
+	@bash scripts/venv.sh
 
 test:
 	@python3 draft/test.py
+
+# Swallows the arguments given as extra goals (debug, -last, 3, build, ...)
+%:
+	@:
