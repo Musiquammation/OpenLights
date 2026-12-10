@@ -46,6 +46,8 @@ class Config:
 	time_speed: float = 1.0
 	db_path: Path = REPO_ROOT / "data" / "openlights.sqlite"
 	osm_import_bbox: tuple[float, float, float, float] = (48.845, 2.330, 48.870, 2.370)
+	# Name of an administrative area (e.g. a city); when set, it replaces the bbox
+	osm_import_area: str = ""
 	overpass_url: str = "https://overpass-api.de/api/interpreter"
 	events_per_light: int = 60
 	intersection_cluster_m: float = 35.0
@@ -84,6 +86,7 @@ def load_config(env_path: str | Path | None = None) -> Config:
 		cfg.db_path = db_path if db_path.is_absolute() else REPO_ROOT / db_path
 	if "OSM_IMPORT_BBOX" in server:
 		cfg.osm_import_bbox = _floats(server["OSM_IMPORT_BBOX"], 4)  # type: ignore[assignment]
+	cfg.osm_import_area = str(server.get("OSM_IMPORT_AREA", "")).strip()
 	cfg.overpass_url = str(server.get("OVERPASS_URL", cfg.overpass_url))
 	cfg.events_per_light = int(server.get("EVENTS_PER_LIGHT", cfg.events_per_light))
 	cfg.intersection_cluster_m = float(server.get("INTERSECTION_CLUSTER_M", cfg.intersection_cluster_m))

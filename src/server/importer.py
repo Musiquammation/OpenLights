@@ -33,11 +33,17 @@ DRIVABLE = {
 SAME_APPROACH_DEG = 25
 
 
-def overpass_query(bbox: tuple[float, float, float, float]) -> str:
-	s, w, n, e = bbox
+def overpass_query(bbox: tuple[float, float, float, float], area: str = "") -> str:
+	"""Signals of an administrative area (by name) when given, of the bbox otherwise."""
+	if area:
+		name = area.replace("\\", "").replace('"', "")
+		selection = f'area["boundary"="administrative"]["name"="{name}"]->.zone;\nnode["highway"="traffic_signals"](area.zone)->.signals;'
+	else:
+		s, w, n, e = bbox
+		selection = f'node["highway"="traffic_signals"]({s},{w},{n},{e})->.signals;'
 	return f"""
 [out:json][timeout:180];
-node["highway"="traffic_signals"]({s},{w},{n},{e})->.signals;
+{selection}
 way(bn.signals)["highway"]->.ways;
 (.signals; .ways; node(w.ways););
 out body;
@@ -46,12 +52,13 @@ out body;
 
 def download(cfg: Config, attempts: int = 2) -> dict:
 	"""Downloads the Overpass answer. OVERPASS_URL may list several comma-separated mirrors."""
-	body = urllib.parse.urlencode({"data": overpass_query(cfg.osm_import_bbox)}).encode()
+	body = urllib.parse.urlencode({"data": overpass_query(cfg.osm_import_bbox, cfg.osm_import_area)}).encode()
+	where = f"area {cfg.osm_import_area!r}" if cfg.osm_import_area else f"bbox {cfg.osm_import_bbox}"
 	errors = []
 	for url in [u.strip() for u in cfg.overpass_url.split(",") if u.strip()]:
 		for attempt in range(attempts):
 			request = urllib.request.Request(url, data=body, headers={"User-Agent": "OpenLights-importer/0.1"})
-			log.info("downloading traffic lights in bbox %s from %s (attempt %d)", cfg.osm_import_bbox, url, attempt + 1)
+			log.info("downloading traffic lights in %s from %s (attempt %d)", where, url, attempt + 1)
 			try:
 				with urllib.request.urlopen(request, timeout=200) as response:
 					return json.load(response)
@@ -138,5 +145,5 @@ def import_data(db: Database, cfg: Config, data: dict) -> tuple[int, int]:
 def run_import(db: Database, cfg: Config) -> tuple[int, int]:
 	data = download(cfg)
 	result = import_data(db, cfg, data)
-	db.set_meta("imported_bbox", ",".join(map(str, cfg.osm_import_bbox)))
+	db.set_meta("imported_area", cfg.osm_import_area or ",".join(map(str, cfg.osm_import_bbox)))
 	return result

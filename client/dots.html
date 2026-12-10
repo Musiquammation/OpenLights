@@ -11,17 +11,18 @@
 	<div id="dots-map"></div>
 	<section class="dots-panel">
 		<h1>GPS simulator</h1>
-		<p class="muted small" x-show="!state.connected">Waiting for the app tab… (start it with GPS_PROVIDER=dots)</p>
-		<p class="muted small" x-show="state.connected">Click on the map to add the next point. The position follows the streets.</p>
-		<label>Speed <b x-text="state.kmh + ' km/h'"></b>
+		<p class="note" x-show="!state.connected">Waiting for the app tab (GPS_PROVIDER=dots).</p>
+		<p class="note" x-show="state.connected">Click the map to add the next point. The car follows the streets.</p>
+		<label><span>Speed</span><b x-text="state.kmh + ' km/h'"></b></label>
+		<label>
 			<input type="range" min="0" max="130" step="5" :value="state.kmh" @input="setSpeed($event.target.value)">
 		</label>
-		<div class="buttons">
-			<button @click="togglePause()" x-text="state.paused ? 'Resume' : 'Pause'"></button>
-			<button @click="clear()">Clear path</button>
-			<button @click="recenter()" :class="{ active: state.follow }">Follow</button>
+		<div class="row-buttons">
+			<button class="btn" @click="togglePause()" x-text="state.paused ? 'Resume' : 'Pause'"></button>
+			<button class="btn" @click="clear()">Clear path</button>
+			<button class="btn" @click="recenter()" :class="{ on: state.follow }">Follow</button>
 		</div>
-		<p class="muted small" x-text="'Remaining path: ' + state.remainingM + ' m · time ×' + state.timeSpeed"></p>
+		<p class="note" x-text="state.remainingM + ' m to go · time x' + state.timeSpeed"></p>
 	</section>
 </body>
 </html>

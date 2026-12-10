@@ -40,6 +40,11 @@ export async function startApp(): Promise<Controller> {
 	Alpine.data("openLights", () => ({ ui, a: createActions(controller) }));
 	(window as unknown as { Alpine: typeof Alpine }).Alpine = Alpine;
 	Alpine.start();
+	// Map controls sit above the dashboard: expose its height to the CSS
+	const dash = document.querySelector<HTMLElement>(".dash");
+	if (dash) {
+		new ResizeObserver(() => document.documentElement.style.setProperty("--dash-h", `${dash.offsetHeight}px`)).observe(dash);
+	}
 	await controller.start();
 	console.info(`[app] started (user ${shortId(userId)}, gps ${gps.name}, time speed ${clock.speed})`);
 	return controller;

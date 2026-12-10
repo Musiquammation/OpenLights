@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { clock } from "@/client/app/clock";
+import { Geocoder } from "@/client/app/geocoding";
 import { destination, haversine } from "@/client/app/geo";
 import { findTargetLight, PassDetector } from "@/client/app/model/targeting";
 import { EventType } from "@/client/app/model/types";
@@ -80,6 +81,45 @@ describe("providers", () => {
 	});
 });
 
+describe("destination search", () => {
+	const answer = [
+		{ lat: "48.8125", lon: "2.4220", name: "École Nationale Vétérinaire d'Alfort", display_name: "École..., Maisons-Alfort", address: { road: "Avenue du Général de Gaulle", postcode: "94700", city: "Maisons-Alfort" } },
+		{ lat: "48.8070", lon: "2.4380", display_name: "12, Avenue du Général Leclerc, Maisons-Alfort", address: { house_number: "12", road: "Avenue du Général Leclerc", city: "Maisons-Alfort" } },
+	];
+
+	it("turns Nominatim results into places, near the position first", async () => {
+		const urls: string[] = [];
+		const geocoder = new Geocoder("http://geo", async (url) => {
+			urls.push(String(url));
+			return new Response(JSON.stringify(answer));
+		}, "fr");
+		const places = await geocoder.search("veterinaire", { lat: 48.8073, lon: 2.438 });
+		expect(urls[0]).toContain("/search?q=veterinaire");
+		expect(urls[0]).toContain("viewbox=");
+		expect(places[0]).toMatchObject({ label: "École Nationale Vétérinaire d'Alfort", detail: "Avenue du Général de Gaulle, 94700 Maisons-Alfort" });
+		expect(places[1].label).toBe("12 Avenue du Général Leclerc");
+		expect(places[1].distance).toBeLessThan(50);
+	});
+
+	it("ignores short queries and spaces requests by one second", async () => {
+		vi.useFakeTimers();
+		let calls = 0;
+		const geocoder = new Geocoder("http://geo", async () => {
+			calls++;
+			return new Response("[]");
+		});
+		expect(await geocoder.search("ab", null)).toEqual([]);
+		await geocoder.search("abc", null);
+		const second = geocoder.search("abcd", null);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(calls).toBe(1);
+		await vi.advanceTimersByTimeAsync(700);
+		await second;
+		expect(calls).toBe(2);
+		vi.useRealTimers();
+	});
+});
+
 describe("targeting", () => {
 	const light = makeLight(1, ...([destination(P, 90, 200)].map((p) => [p.lat, p.lon]).flat() as [number, number]), 90);
 	const opposite = makeLight(2, light.lat, light.lon, 270);
@@ -120,7 +160,10 @@ describe("client <-> python server", () => {
 	beforeAll(async () => {
 		directory = mkdtempSync(join(tmpdir(), "openlights-"));
 		const root = resolve(".");
-		server = spawn(join(root, ".venv/bin/python"), ["-m", "server.debug.testserver", "--db", join(directory, "db.sqlite")], { cwd: join(root, "src") });
+		server = spawn(join(root, ".venv/bin/python"), ["-B", "-m", "server.debug.testserver", "--db", join(directory, "db.sqlite")], {
+			cwd: join(root, "src"),
+			env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+		});
 		const port = await new Promise<number>((ok, fail) => {
 			let output = "";
 			server.stdout!.on("data", (chunk) => {

@@ -60,7 +60,14 @@ export interface UiState {
 	lightsLoaded: number;
 	target: TargetView | null;
 	manualTargetId: number | null;
-	nav: { active: boolean; picking: boolean; distanceKm: number | null; computing: boolean };
+	nav: { active: boolean; picking: boolean; distanceKm: number | null; computing: boolean; destinationLabel: string };
+	search: {
+		query: string;
+		open: boolean;
+		loading: boolean;
+		error: string;
+		results: Array<{ label: string; detail: string; lat: number; lon: number; distance: string }>;
+	};
 	recording: boolean;
 	recordDistanceKm: number;
 	settings: Settings;
@@ -96,7 +103,8 @@ export function createUiState(settings: Settings, userId: string, userIdShort: s
 		lightsLoaded: 0,
 		target: null,
 		manualTargetId: null,
-		nav: { active: false, picking: false, distanceKm: null, computing: false },
+		nav: { active: false, picking: false, distanceKm: null, computing: false, destinationLabel: "" },
+		search: { query: "", open: false, loading: false, error: "", results: [] },
 		recording: false,
 		recordDistanceKm: 0,
 		settings,

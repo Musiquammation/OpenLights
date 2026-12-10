@@ -15,6 +15,7 @@ export interface Options {
 	TILE_ATTRIBUTION: string;
 	MAX_TILE_DOWNLOAD: number;
 	ROUTING_URL: string;
+	GEOCODING_URL: string;
 	DEFAULT_INTERSECTION_RADIUS: number;
 	DEFAULT_ROUTE_LOOKAHEAD: number;
 	DEFAULT_AXIS_LOOKAHEAD: number;
@@ -37,11 +38,12 @@ export const DEFAULT_OPTIONS: Options = {
 	CLIENT_PORT: 5173,
 	GPS_PROVIDER: "real",
 	ROUTING_PROVIDER: "osrm",
-	GPS_DOTS_STARTPOS: "48.8584,2.3470",
+	GPS_DOTS_STARTPOS: "48.8073,2.4380",
 	TILE_URL: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
 	TILE_ATTRIBUTION: "© OpenStreetMap contributors",
 	MAX_TILE_DOWNLOAD: 1500,
 	ROUTING_URL: "https://router.project-osrm.org",
+	GEOCODING_URL: "https://nominatim.openstreetmap.org",
 	DEFAULT_INTERSECTION_RADIUS: 150,
 	DEFAULT_ROUTE_LOOKAHEAD: 1500,
 	DEFAULT_AXIS_LOOKAHEAD: 800,

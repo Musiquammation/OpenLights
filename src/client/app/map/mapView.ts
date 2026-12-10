@@ -5,13 +5,14 @@ import { destination, type LatLon } from "@/client/app/geo";
 import type { LightColor } from "@/client/app/model/prediction";
 import type { Light } from "@/client/app/model/types";
 import type { Database } from "@/client/app/storage/db";
-import { createOfflineTileLayer } from "@/client/app/map/offlineTiles";
+import { createOfflineTileLayer, MAX_ZOOM } from "@/client/app/map/offlineTiles";
 
+/** Same values as the CSS variables of client/style.css */
 export const COLORS: Record<LightColor, string> = {
-	green: "#22c55e",
-	orange: "#f59e0b",
-	red: "#ef4444",
-	unknown: "#94a3b8",
+	green: "#16a34a",
+	orange: "#f29d00",
+	red: "#e0312b",
+	unknown: "#9a9a94",
 };
 
 /** Lights are drawn a few meters before their node, on their approach road. */
@@ -30,12 +31,13 @@ export class MapView {
 	private lightsLayer = L.layerGroup();
 	private markers = new Map<number, L.CircleMarker>();
 	private routeLine: L.Polyline | null = null;
+	private destinationMarker: L.Marker | null = null;
 	private tripLine: L.Layer | null = null;
 	private highlightIds = new Set<number>();
 	private targetId: number | null = null;
 
 	constructor(element: HTMLElement, center: LatLon, db: Database | null, tileTemplate: string, attribution: string, private readonly callbacks: MapCallbacks) {
-		this.map = L.map(element, { zoomControl: false, attributionControl: true }).setView([center.lat, center.lon], 17);
+		this.map = L.map(element, { zoomControl: false, attributionControl: true, maxZoom: MAX_ZOOM }).setView([center.lat, center.lon], 17);
 		createOfflineTileLayer(db, tileTemplate, attribution).addTo(this.map);
 		L.control.zoom({ position: "topleft" }).addTo(this.map);
 		this.lightsLayer.addTo(this.map);
@@ -72,7 +74,7 @@ export class MapView {
 			let marker = this.markers.get(light.id);
 			if (!marker) {
 				const p = light.approachBearing >= 0 ? destination(light, (light.approachBearing + 180) % 360, MARKER_OFFSET_M) : light;
-				marker = L.circleMarker([p.lat, p.lon], { radius: 7, weight: 2, color: "#0f172a", fillOpacity: 0.95 });
+				marker = L.circleMarker([p.lat, p.lon], { radius: 6, weight: 2, color: "#ffffff", fillOpacity: 1, className: "light-marker" });
 				marker.on("click", (e) => {
 					L.DomEvent.stopPropagation(e);
 					this.callbacks.onLightClick(light.id);
@@ -85,10 +87,10 @@ export class MapView {
 			const highlighted = this.highlightIds.has(light.id);
 			marker.setStyle({
 				fillColor: COLORS[colorOf(light)],
-				color: isTarget ? "#2563eb" : highlighted ? "#a855f7" : "#0f172a",
-				weight: isTarget || highlighted ? 4 : 2,
+				color: isTarget ? "#121212" : highlighted ? "#1f5ba8" : "#ffffff",
+				weight: isTarget || highlighted ? 3 : 2,
 			});
-			marker.setRadius(isTarget ? 10 : 7);
+			marker.setRadius(isTarget ? 9 : 6);
 		}
 	}
 
@@ -102,7 +104,27 @@ export class MapView {
 
 	setRoute(points: LatLon[] | null): void {
 		this.routeLine?.remove();
-		this.routeLine = points ? L.polyline(points.map((p) => [p.lat, p.lon] as [number, number]), { color: "#2563eb", weight: 6, opacity: 0.6 }).addTo(this.map) : null;
+		this.routeLine = points
+			? L.polyline(
+					points.map((p) => [p.lat, p.lon] as [number, number]),
+					{ color: "#1f5ba8", weight: 7, opacity: 0.85, lineCap: "round", lineJoin: "round", className: "route-line" },
+				).addTo(this.map)
+			: null;
+	}
+
+	setDestination(p: LatLon | null): void {
+		this.destinationMarker?.remove();
+		this.destinationMarker = p
+			? L.marker([p.lat, p.lon], {
+					icon: L.divIcon({ className: "destination-icon", html: '<div class="destination-pin"></div>', iconSize: [22, 30], iconAnchor: [11, 30] }),
+					interactive: false,
+				}).addTo(this.map)
+			: null;
+	}
+
+	/** Shows the route and the current position together. */
+	fitRoute(points: LatLon[]): void {
+		this.map.fitBounds(L.latLngBounds(points.map((p) => [p.lat, p.lon] as [number, number])), { paddingTopLeft: [30, 90], paddingBottomRight: [30, 230], maxZoom: 17 });
 	}
 
 	/** Draws a recorded trip, colored by speed. */
@@ -113,13 +135,13 @@ export class MapView {
 		const group = L.featureGroup();
 		for (let i = 1; i < points.length; i++) {
 			const kmh = points[i].speed * 3.6;
-			const color = kmh < 10 ? "#ef4444" : kmh < 30 ? "#f59e0b" : "#22c55e";
+			const color = kmh < 10 ? COLORS.red : kmh < 30 ? COLORS.orange : COLORS.green;
 			L.polyline(
 				[
 					[points[i - 1].lat, points[i - 1].lon],
 					[points[i].lat, points[i].lon],
 				],
-				{ color, weight: 5 },
+				{ color, weight: 5, lineCap: "round" },
 			).addTo(group);
 		}
 		group.addTo(this.map);

@@ -14,9 +14,9 @@ const state = Alpine.reactive({ kmh: 30, paused: false, connected: false, remain
 
 const start = parseLatLon(options.GPS_DOTS_STARTPOS);
 const map = L.map("dots-map").setView([start.lat, start.lon], 17);
-L.tileLayer(options.TILE_URL, { attribution: options.TILE_ATTRIBUTION, maxZoom: 19 }).addTo(map);
-const me = L.circleMarker([start.lat, start.lon], { radius: 9, color: "#1d4ed8", fillColor: "#3b82f6", fillOpacity: 1 }).addTo(map);
-const path = L.polyline([], { color: "#7c3aed", weight: 5, dashArray: "8 6" }).addTo(map);
+L.tileLayer(options.TILE_URL, { attribution: options.TILE_ATTRIBUTION, maxNativeZoom: 19, maxZoom: 21 }).addTo(map);
+const me = L.circleMarker([start.lat, start.lon], { radius: 9, weight: 3, color: "#ffffff", fillColor: "#1f5ba8", fillOpacity: 1 }).addTo(map);
+const path = L.polyline([], { color: "#121212", weight: 4, dashArray: "2 8", lineCap: "round" }).addTo(map);
 
 map.on("click", (e: L.LeafletMouseEvent) => send({ type: "click", lat: e.latlng.lat, lon: e.latlng.lng }));
 map.on("dragstart", () => (state.follow = false));

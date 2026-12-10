@@ -11,6 +11,9 @@ description: Layout, conventions and commands of the OpenLights repository (Capa
 - Dates always come from `clock.now()` (`src/client/app/clock.ts`), never `Date.now()`:
   `TIME_SPEED` in `.env` accelerates the app time for tests.
 - Every light event (date, type, user) is kept forever on the server.
+- Python never writes bytecode: every script runs `python -B` and the Makefile exports
+  `PYTHONDONTWRITEBYTECODE=1`. There is no `__init__.py` (namespace packages); both
+  `__pycache__/` and `__init__.py` are git-ignored. Run Python through make or the scripts.
 - `src/client/app/model/prediction.ts` is the **basic** rhythm estimator (most recent
   durations). The statistical method will replace its internals: keep the exported
   functions `computeSchedule`, `colorAt`, `greenWindows`, `confidenceOf`, `predict` stable.
@@ -35,7 +38,8 @@ in `src/client/app/options.ts`.
 ## Commands
 make cannot take `-flag` after a target: use `--` or drop the dash.
 - `make client -- -debug` / `make client debug` – vite dev server, reloads on change
-- `make server -- -debug` – server with verbose logs and seeded events (`import` re-imports OSM)
+- `make server -- -debug` – server with verbose logs and seeded events around `GPS_DOTS_STARTPOS`
+  (`import` re-imports OSM: the city `OSM_IMPORT_AREA`, or `OSM_IMPORT_BBOX` when it is empty)
 - `make checklang` – tsc + python compile + proto codegen
 - `make check`, `make check -- -last`, `make check section 3`
 - `make android build` – APK in `android/app/build/outputs/apk/debug/`

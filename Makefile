@@ -11,6 +11,9 @@
 #   make android build
 #   make test                    the draft experiment (draft/test.py)
 
+# Never write Python bytecode (__pycache__)
+export PYTHONDONTWRITEBYTECODE := 1
+
 ARGS := $(filter-out $(firstword $(MAKECMDGOALS)),$(MAKECMDGOALS))
 
 .PHONY: client server checklang check android test install

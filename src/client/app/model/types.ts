@@ -72,6 +72,11 @@ export function eventLabel(type: EventType): string {
 	return EventType[type] ?? String(type);
 }
 
+/** Where the traffic facing a light comes from (the opposite of its approach bearing). */
+export function approachFromLabel(approachBearing: number): string {
+	return approachBearing < 0 ? "?" : bearingLabel((approachBearing + 180) % 360);
+}
+
 export function bearingLabel(bearingDeg: number): string {
 	if (bearingDeg < 0) return "?";
 	const names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];

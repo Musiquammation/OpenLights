@@ -15,3 +15,8 @@ android/.gradle/
 client/options.js
 client/public/protocols
 src/server/generated/
+
+# python: no bytecode, no package markers (namespace packages)
+__pycache__/
+*.pyc
+__init__.py

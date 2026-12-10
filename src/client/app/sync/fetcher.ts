@@ -24,6 +24,8 @@ export interface PlanInput {
 	route: LatLon[] | null;
 	intersections: Iterable<Intersection>;
 	settings: Pick<Settings, "intersectionRadius" | "routeLookahead" | "axisLookahead">;
+	/** radius used when standing still (no heading): defaults to the intersection radius */
+	aroundRadius?: number;
 }
 
 const CORRIDOR_WIDTH = 30;
@@ -44,7 +46,8 @@ export function planFetches(input: PlanInput): FetchPlan[] {
 		const cell = gridKey(position, settings.axisLookahead / 4);
 		plans.push({ kind: "axis", key: `axis:${cell}:${Math.round(heading / 30) % 12}`, query: { corridor: { points: [position, end], widthM: CORRIDOR_WIDTH } } });
 	} else {
-		plans.push({ kind: "around", key: `around:${gridKey(position, settings.intersectionRadius)}`, query: { circle: { center: position, radiusM: settings.intersectionRadius } } });
+		const radius = Math.max(settings.intersectionRadius, input.aroundRadius ?? 0);
+		plans.push({ kind: "around", key: `around:${gridKey(position, radius)}`, query: { circle: { center: position, radiusM: radius } } });
 	}
 
 	for (const intersection of input.intersections) {

@@ -13,7 +13,7 @@ Client: Capacitor + TypeScript + Alpine.js + Leaflet. Server: Python + SQLite. P
 
 	cp .env.example .env          # and .env.prod for Android builds
 	make install
-	make server -- -debug         # imports the lights of OSM_IMPORT_BBOX on first start
+	make server -- -debug         # imports the lights of OSM_IMPORT_AREA (Maisons-Alfort) on first start
 	make client -- -debug         # http://localhost:5173 (+ GPS simulator tab)
 
 Other targets: `make checklang`, `make check [-- -last | -section N]`, `make android build`.

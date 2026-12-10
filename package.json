@@ -14,6 +14,8 @@
 		"@capacitor/android": "^8.6.3",
 		"@capacitor/core": "^8.6.3",
 		"@capacitor/geolocation": "^8.2.6",
+		"@fontsource/barlow": "^5.3.1",
+		"@fontsource/barlow-condensed": "^5.3.1",
 		"alpinejs": "^3.17.6",
 		"idb": "^8.0.4",
 		"leaflet": "^1.9.4",

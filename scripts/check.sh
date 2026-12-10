@@ -58,7 +58,7 @@ for section in "${selected[@]}"; do
 		echo "--- server"
 		modules=$(echo "$server_tests" | sed -E 's/\.py$//; s/^/server.debug.tests./' | tr '\n' ' ')
 		# shellcheck disable=SC2086
-		(cd src && "$root/.venv/bin/python" -m unittest $modules) || failed+=("$section(server)")
+		(cd src && "$root/.venv/bin/python" -B -m unittest $modules) || failed+=("$section(server)")
 	fi
 done
 

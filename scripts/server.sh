@@ -19,4 +19,4 @@ done
 bash scripts/venv.sh
 root="$PWD"
 cd src
-exec "$root/.venv/bin/python" -m server.server --env "$root/$env_file" "${flags[@]}"
+exec "$root/.venv/bin/python" -B -m server.server --env "$root/$env_file" "${flags[@]}"

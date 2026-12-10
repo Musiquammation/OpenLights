@@ -5,6 +5,9 @@ import L from "leaflet";
 import type { LatLon } from "@/client/app/geo";
 import type { Database } from "@/client/app/storage/db";
 
+/** Deepest zoom allowed on the map (tiles are upscaled above their native zoom). */
+export const MAX_ZOOM = 21;
+
 export function tileKey(z: number, x: number, y: number): string {
 	return `${z}/${x}/${y}`;
 }
@@ -116,5 +119,10 @@ export function createOfflineTileLayer(db: Database | null, template: string, at
 			return img;
 		},
 	});
-	return new (Layer as unknown as new (url: string, options: L.TileLayerOptions) => L.TileLayer)(template, { attribution, maxZoom: 19 });
+	return new (Layer as unknown as new (url: string, options: L.TileLayerOptions) => L.TileLayer)(template, {
+		attribution,
+		// OSM tiles exist up to 19; above, Leaflet scales the zoom 19 tiles
+		maxNativeZoom: 19,
+		maxZoom: MAX_ZOOM,
+	});
 }

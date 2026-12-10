@@ -3,13 +3,14 @@
 // `actions` (see createActions).
 
 import { clock } from "@/client/app/clock";
+import { Geocoder, type Place } from "@/client/app/geocoding";
 import { haversine, polylineLength, projectOnPolyline, slicePolyline, type LatLon } from "@/client/app/geo";
 import { MapView } from "@/client/app/map/mapView";
 import { clearTiles, countTiles, downloadTiles, tilesAround } from "@/client/app/map/offlineTiles";
 import { predict } from "@/client/app/model/prediction";
 import { formatRange, speedRanges } from "@/client/app/model/speedAdvice";
 import { findTargetLight, PassDetector, type Target } from "@/client/app/model/targeting";
-import { bearingLabel, eventLabel, EventType, OutageKind, type Light, type LightEvent } from "@/client/app/model/types";
+import { approachFromLabel, eventLabel, EventType, OutageKind, type Light, type LightEvent } from "@/client/app/model/types";
 import type { Api } from "@/client/app/net/api";
 import { options, parseLatLon } from "@/client/app/options";
 import { DotsGpsProvider } from "@/client/app/providers/gps-providers";
@@ -66,6 +67,10 @@ export class Controller {
 	private toastId = 0;
 	private tileAbort: AbortController | null = null;
 	private lastMapRefresh = 0;
+	private geocoder = new Geocoder(options.GEOCODING_URL);
+	private searchTimer: ReturnType<typeof setTimeout> | null = null;
+	private searchAbort: AbortController | null = null;
+	private places: Place[] = [];
 
 	constructor(private readonly deps: ControllerDeps) {
 		this.ui = deps.ui;
@@ -165,6 +170,8 @@ export class Controller {
 			route: this.route,
 			intersections: this.store.intersections.values(),
 			settings: this.settings,
+			// Standing still: show everything the server allows around us
+			aroundRadius: options.MAX_INTERSECTION_RADIUS,
 		});
 		this.fetcher.run(plans, clock.now()).catch(() => undefined);
 
@@ -236,7 +243,7 @@ export class Controller {
 			ranges: ranges.slice(0, 2).map((r) => formatRange(r, limits)),
 			speedOk: ranges.length ? speedKmh >= ranges[0].minKmh - 1 && speedKmh <= ranges[0].maxKmh + 1 : null,
 			hint,
-			approach: bearingLabel(target.light.approachBearing),
+			approach: approachFromLabel(target.light.approachBearing),
 			lastSync: prediction.lastEvent ? `${eventLabel(prediction.lastEvent.type)} ${relative(prediction.lastEvent.dateMs, now)} by ${shortId(prediction.lastEvent.userId)}` : null,
 			totalEvents: target.light.totalEvents,
 			manual: this.ui.manualTargetId === target.light.id,
@@ -286,8 +293,10 @@ export class Controller {
 	private onMapClick(p: LatLon): void {
 		if (this.ui.nav.picking) {
 			this.ui.nav.picking = false;
+			this.ui.nav.destinationLabel = "";
 			void this.navigateTo(p);
 		}
+		this.ui.search.open = false;
 	}
 
 	selectTarget(id: number | null): void {
@@ -308,7 +317,7 @@ export class Controller {
 		this.ui.detail = {
 			id,
 			intersectionId: light.intersectionId,
-			approach: `${bearingLabel(light.approachBearing)}${light.approachBearing >= 0 ? ` (${Math.round(light.approachBearing)}°)` : ""}`,
+			approach: light.approachBearing >= 0 ? `from ${approachFromLabel(light.approachBearing)} (heading ${Math.round(light.approachBearing)}°)` : "unknown",
 			osmNodeId: light.osmNodeId,
 			totalEvents: light.totalEvents,
 			color: prediction.state?.color ?? "unknown",
@@ -368,7 +377,7 @@ export class Controller {
 		};
 		this.ui.phaseEditor = {
 			intersectionId: light.intersectionId,
-			lights: lights.map((l) => ({ id: l.id, label: `#${l.id} from ${bearingLabel(l.approachBearing)}`, phase: phaseOf(l.id) })),
+			lights: lights.map((l) => ({ id: l.id, label: `Light ${l.id}, from ${approachFromLabel(l.approachBearing)}`, phase: phaseOf(l.id) })),
 			phaseCount: Math.max(2, order.length),
 		};
 		this.map.setHighlights(lights.map((l) => l.id));
@@ -394,7 +403,7 @@ export class Controller {
 
 	// ------------------------------------------------------------ navigation (optional GPS route)
 
-	async navigateTo(target: LatLon): Promise<void> {
+	async navigateTo(target: LatLon, label = ""): Promise<void> {
 		const from = this.lastFix;
 		if (!from) {
 			this.toast("Waiting for the GPS position", "error");
@@ -407,9 +416,15 @@ export class Controller {
 			this.destination = target;
 			this.ui.nav.active = true;
 			this.ui.nav.distanceKm = Math.round(route.distance / 100) / 10;
+			if (label) this.ui.nav.destinationLabel = label;
+			else if (!this.ui.nav.destinationLabel) this.ui.nav.destinationLabel = "Selected point";
 			this.map.setRoute(route.points);
+			this.map.setDestination(target);
 			this.fetcher.reset("route:");
-			this.toast(`Route: ${this.ui.nav.distanceKm} km`, "ok");
+			if (label) {
+				this.settings.followPosition = false;
+				this.map.fitRoute(route.points);
+			}
 		} finally {
 			this.ui.nav.computing = false;
 		}
@@ -418,8 +433,10 @@ export class Controller {
 	stopNavigation(): void {
 		this.route = null;
 		this.destination = null;
-		this.ui.nav = { active: false, picking: false, distanceKm: null, computing: false };
+		this.ui.nav = { active: false, picking: false, distanceKm: null, computing: false, destinationLabel: "" };
+		this.ui.search.query = "";
 		this.map.setRoute(null);
+		this.map.setDestination(null);
 	}
 
 	private updateNavigation(fix: GpsFix): void {
@@ -434,6 +451,74 @@ export class Controller {
 			this.lastReroute = clock.now();
 			void this.navigateTo(this.destination);
 		}
+	}
+
+	// ------------------------------------------------------------ destination search
+
+	/** Called on every keystroke: searches after a short pause. */
+	searchInput(): void {
+		this.ui.search.open = true;
+		if (this.searchTimer) clearTimeout(this.searchTimer);
+		this.searchTimer = setTimeout(() => void this.runSearch(), 600);
+	}
+
+	async runSearch(): Promise<void> {
+		const query = this.ui.search.query.trim();
+		this.searchAbort?.abort();
+		if (query.length < 3) {
+			this.ui.search.results = [];
+			this.ui.search.error = "";
+			this.ui.search.loading = false;
+			return;
+		}
+		const abort = (this.searchAbort = new AbortController());
+		this.ui.search.loading = true;
+		this.ui.search.error = "";
+		try {
+			const near = this.lastFix ?? { lat: this.map.map.getCenter().lat, lon: this.map.map.getCenter().lng };
+			const places = await this.geocoder.search(query, near, abort.signal);
+			if (abort.signal.aborted) return;
+			this.places = places;
+			this.ui.search.results = places.map((p) => ({
+				label: p.label,
+				detail: p.detail,
+				lat: p.lat,
+				lon: p.lon,
+				distance: p.distance === null ? "" : p.distance < 1000 ? `${Math.round(p.distance / 10) * 10} m` : `${(p.distance / 1000).toFixed(1)} km`,
+			}));
+			if (places.length === 0) this.ui.search.error = "No result";
+		} catch (error) {
+			if (!abort.signal.aborted) this.ui.search.error = `Search unavailable (${(error as Error).message})`;
+		} finally {
+			if (!abort.signal.aborted) this.ui.search.loading = false;
+		}
+	}
+
+	/** Enter key: first result, or search immediately. */
+	async searchSubmit(): Promise<void> {
+		if (this.searchTimer) clearTimeout(this.searchTimer);
+		if (this.places.length === 0 || this.ui.search.loading) await this.runSearch();
+		if (this.places.length > 0) this.chooseResult(0);
+	}
+
+	chooseResult(index: number): void {
+		const place = this.places[index];
+		if (!place) return;
+		this.ui.search.open = false;
+		this.ui.search.query = place.label;
+		void this.navigateTo(place, place.label);
+	}
+
+	chooseOnMap(): void {
+		this.ui.search.open = false;
+		this.ui.nav.picking = true;
+	}
+
+	clearSearch(): void {
+		this.searchAbort?.abort();
+		this.places = [];
+		this.ui.search = { query: "", open: false, loading: false, error: "", results: [] };
+		if (this.ui.nav.active) this.stopNavigation();
 	}
 
 	// ------------------------------------------------------------ trips
@@ -610,10 +695,12 @@ export function createActions(c: Controller) {
 		openPhases: (id: number) => c.openPhases(id),
 		addPhase: () => c.ui.phaseEditor && c.ui.phaseEditor.phaseCount++,
 		savePhases: () => c.savePhases(),
-		pickDestination: () => {
-			c.ui.nav.picking = !c.ui.nav.picking;
-			if (c.ui.nav.picking) c.toast("Tap the map to choose your destination");
-		},
+		searchInput: () => c.searchInput(),
+		searchSubmit: () => c.searchSubmit(),
+		chooseResult: (index: number) => c.chooseResult(index),
+		chooseOnMap: () => c.chooseOnMap(),
+		clearSearch: () => c.clearSearch(),
+		cancelPicking: () => (c.ui.nav.picking = false),
 		stopNavigation: () => c.stopNavigation(),
 		toggleRecording: () => c.toggleRecording(),
 		showTrip: (id: string) => c.showTrip(id),

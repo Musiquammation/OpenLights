@@ -89,6 +89,8 @@ describe("fetch algorithm", () => {
 	it("asks around the position when standing still", () => {
 		const plans = planFetches({ position: P, heading: null, speed: 0, route: null, intersections: [], settings });
 		expect(plans.map((p) => p.kind)).toEqual(["around"]);
+		const wide = planFetches({ position: P, heading: null, speed: 0, route: null, intersections: [], settings, aroundRadius: 400 });
+		expect((wide[0].query as { circle: { radiusM: number } }).circle.radiusM).toBe(400);
 	});
 
 	it("asks straight ahead on the axis", () => {

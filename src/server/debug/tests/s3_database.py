@@ -7,11 +7,18 @@ from pathlib import Path
 from server import geo
 from server.config import Config
 from server.db import Database, EventRow
-from server.importer import extract_approaches, import_data
+from server.importer import extract_approaches, import_data, overpass_query
 from server.debug.fixtures import LAT, LON, OVERPASS, USER
 
 
 class ImportTest(unittest.TestCase):
+	def test_query_by_area_or_bbox(self):
+		by_area = overpass_query((1, 2, 3, 4), "Maisons-Alfort")
+		self.assertIn('["name"="Maisons-Alfort"]', by_area)
+		self.assertIn("(area.zone)", by_area)
+		self.assertIn("(1,2,3,4)", overpass_query((1, 2, 3, 4)))
+		self.assertNotIn('"evil', overpass_query((1, 2, 3, 4), 'a"evil'))
+
 	def test_approaches(self):
 		approaches = {node_id: bearings for node_id, _, _, bearings in extract_approaches(OVERPASS)}
 		self.assertEqual(len(approaches[1]), 4)  # two-way crossing
