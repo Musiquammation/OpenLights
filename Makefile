@@ -9,7 +9,8 @@
 #   make check -- -last          make check last
 #   make check -- -section 3     make check section 3
 #   make android build
-#   make test                    the draft experiment (draft/test.py)
+#   make test                    the draft experiment (draft/test.py), in its own
+#                                venv draft/.venv (matplotlib, rich), created if missing
 
 # Never write Python bytecode (__pycache__)
 export PYTHONDONTWRITEBYTECODE := 1
@@ -37,8 +38,16 @@ install:
 	@npm install
 	@bash scripts/venv.sh
 
-test:
-	@python3 draft/test.py
+# The draft experiment has its own venv (draft/ is not versioned)
+DRAFT_VENV := draft/.venv
+
+$(DRAFT_VENV)/bin/python:
+	@echo "[draft] creating $(DRAFT_VENV)"
+	@python3 -m venv $(DRAFT_VENV)
+	@$(DRAFT_VENV)/bin/pip install -q matplotlib rich
+
+test: $(DRAFT_VENV)/bin/python
+	@$(DRAFT_VENV)/bin/python draft/test.py
 
 # Swallows the arguments given as extra goals (debug, -last, 3, build, ...)
 %:
