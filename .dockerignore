@@ -1,0 +1,7 @@
+*
+!src/server
+!protocols
+!.env.example
+src/server/generated
+src/server/debug
+**/__pycache__

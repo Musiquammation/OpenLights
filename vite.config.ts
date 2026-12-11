@@ -1,10 +1,13 @@
 // Vite configuration: the web root is client/, sources live in src/ (alias "@").
 import { defineConfig } from "vite";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 // @ts-ignore -- plain JS helper shared with the scripts
 import { loadEnv } from "./scripts/env.mjs";
 
-const env = loadEnv(resolve(import.meta.dirname, ".env"));
+// .env only sets the dev server port: a build (gh-pages, android) also works without it
+const envPath = resolve(import.meta.dirname, ".env");
+const env = existsSync(envPath) ? loadEnv(envPath) : { CLIENT: {} as Record<string, unknown> };
 
 export default defineConfig({
 	root: resolve(import.meta.dirname, "client"),

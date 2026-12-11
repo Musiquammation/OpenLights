@@ -9,6 +9,8 @@
 #   make check -- -last          make check last
 #   make check -- -section 3     make check section 3
 #   make android build
+#   make gh-pages                builds the browser version (.env.prod) and pushes it
+#                                to the gh-pages branch (GitHub Pages)
 #   make test                    the draft experiment (draft/test.py), in its own
 #                                venv draft/.venv (matplotlib, rich), created if missing
 
@@ -17,7 +19,7 @@ export PYTHONDONTWRITEBYTECODE := 1
 
 ARGS := $(filter-out $(firstword $(MAKECMDGOALS)),$(MAKECMDGOALS))
 
-.PHONY: client server checklang check android test install
+.PHONY: client server checklang check android gh-pages test install
 
 client:
 	@bash scripts/client.sh $(ARGS)
@@ -33,6 +35,9 @@ check:
 
 android:
 	@bash scripts/android.sh $(ARGS)
+
+gh-pages:
+	@bash scripts/gh-pages.sh $(ARGS)
 
 install:
 	@npm install
