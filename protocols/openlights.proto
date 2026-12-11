@@ -136,11 +136,18 @@ message Corridor {
 	double width_m = 2;
 }
 
+// Rectangle: the part of the map on screen (the server caps its size).
+message Box {
+	LatLon south_west = 1;
+	LatLon north_east = 2;
+}
+
 // POST /api/lights/query
 message LightsQuery {
 	oneof area {
 		Circle circle = 1;
 		Corridor corridor = 2;
+		Box box = 4;
 	}
 	uint32 max_events_per_light = 3; // 0 = server default
 }

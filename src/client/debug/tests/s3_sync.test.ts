@@ -5,7 +5,7 @@ import { EventType, type SyncGroup } from "@/client/app/model/types";
 import { ApiError, type Api, type LightsResult } from "@/client/app/net/api";
 import { openDatabase, clearSyncCache } from "@/client/app/storage/db";
 import { defaultSettings, loadSettings, sanitize, saveSettings, SETTINGS_KEY } from "@/client/app/storage/settings";
-import { Fetcher, planFetches } from "@/client/app/sync/fetcher";
+import { Fetcher, MIN_VIEW_ZOOM, planFetches, planViewFetch } from "@/client/app/sync/fetcher";
 import { buildPartners, LightStore, mergeEvents } from "@/client/app/sync/lightStore";
 import { Outbox } from "@/client/app/sync/outbox";
 import { TripRecorder, listTrips } from "@/client/app/trips";
@@ -91,6 +91,18 @@ describe("fetch algorithm", () => {
 		expect(plans.map((p) => p.kind)).toEqual(["around"]);
 		const wide = planFetches({ position: P, heading: null, speed: 0, route: null, intersections: [], settings, aroundRadius: 400 });
 		expect((wide[0].query as { circle: { radiusM: number } }).circle.radiusM).toBe(400);
+	});
+
+	it("asks the visible map, snapped to a grid, unless zoomed out", () => {
+		const bounds = { south: 48.8012, west: 2.4321, north: 48.8123, east: 2.4456 };
+		const plan = planViewFetch(bounds, 15)!;
+		expect(plan.kind).toBe("view");
+		const box = (plan.query as { box: { southWest: { lat: number; lon: number }; northEast: { lat: number; lon: number } } }).box;
+		expect(box.southWest.lat).toBeLessThanOrEqual(bounds.south);
+		expect(box.northEast.lon).toBeGreaterThanOrEqual(bounds.east);
+		// a small pan keeps the same key: no new request
+		expect(planViewFetch({ ...bounds, south: bounds.south + 0.0005, north: bounds.north + 0.0005 }, 15)!.key).toBe(plan.key);
+		expect(planViewFetch(bounds, MIN_VIEW_ZOOM - 1)).toBeNull();
 	});
 
 	it("asks straight ahead on the axis", () => {

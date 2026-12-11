@@ -17,6 +17,8 @@ from .generated import openlights_pb2 as pb
 VERSION = "0.1.0"
 USER_ID = re.compile(r"^[0-9a-f]{64}$")
 MAX_BATCH = 500
+# Largest side (meters) of a box query (map view): a city fits, a region does not
+MAX_BOX_SIDE_M = 8000.0
 SWITCH_TYPES = {pb.SR, pb.SG, pb.SO}
 # Below this many switch reports, a light gets no rhythm estimate
 MIN_RHYTHM_EVENTS = 8
@@ -128,8 +130,12 @@ def query_lights(ctx: Context, request: pb.LightsQuery) -> pb.LightsResponse:
 		points = geo.truncate_polyline(points, cfg.max_corridor_length)
 		width = min(max(request.corridor.width_m, 1.0), 100.0)
 		lights = ctx.db.lights_in_corridor(points, width)
+	elif area == "box":
+		sw, ne = request.box.south_west, request.box.north_east
+		south, west, north, east = geo.clamp_box(sw.lat, sw.lon, ne.lat, ne.lon, MAX_BOX_SIDE_M)
+		lights = ctx.db.lights_in_bbox(south, west, north, east)
 	else:
-		raise ApiError("query needs a circle or a corridor")
+		raise ApiError("query needs a circle, a corridor or a box")
 
 	# Add the lights synchronized with the found ones: the client needs their events
 	found = {light.id for light in lights}

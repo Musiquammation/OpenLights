@@ -18,7 +18,7 @@ import type { GpsFix, GpsProvider } from "@/client/app/providers/GpsProvider";
 import type { RoutingProvider } from "@/client/app/providers/RoutingProvider";
 import { clearSyncCache, storageEstimate, type Database } from "@/client/app/storage/db";
 import { saveSettings, type Settings } from "@/client/app/storage/settings";
-import { Fetcher, planFetches, type FetchPlan } from "@/client/app/sync/fetcher";
+import { Fetcher, planFetches, planViewFetch, type FetchPlan, type ViewBounds } from "@/client/app/sync/fetcher";
 import { LightStore } from "@/client/app/sync/lightStore";
 import { Outbox } from "@/client/app/sync/outbox";
 import { listTrips, TripRecorder } from "@/client/app/trips";
@@ -56,6 +56,8 @@ export class Controller {
 	readonly store: LightStore;
 	readonly outbox: Outbox;
 	readonly fetcher: Fetcher;
+	/** The lights of the map on screen: its own queue, so GPS fetches never delay it */
+	readonly viewFetcher: Fetcher;
 	readonly trips: TripRecorder;
 	map!: MapView;
 	private passDetector = new PassDetector();
@@ -77,6 +79,7 @@ export class Controller {
 		this.store = new LightStore(deps.db, deps.ui.settings.cacheServerData);
 		this.outbox = new Outbox(deps.api, deps.db, () => clock.now());
 		this.fetcher = new Fetcher((plan) => this.executeFetch(plan));
+		this.viewFetcher = new Fetcher((plan) => this.executeFetch(plan));
 		this.trips = new TripRecorder(deps.db);
 	}
 
@@ -96,6 +99,7 @@ export class Controller {
 					this.toast("Map no longer follows you (tap ◎ to recenter)");
 				}
 			},
+			onViewChange: (bounds, zoom) => this.onViewChange(bounds, zoom),
 		});
 
 		const cached = await this.store.loadCache();
@@ -103,6 +107,8 @@ export class Controller {
 		if (cached) this.toast(`${cached} lights loaded from the device`);
 		this.store.onChange(() => (this.ui.lightsLoaded = this.store.lights.size));
 		this.outbox.onChange((pending) => (this.ui.pending = pending));
+		// The lights on screen are loaded even without a GPS fix
+		this.map.emitView();
 		this.ui.pending = await this.outbox.count();
 
 		gps.onStatus((status, message) => {
@@ -149,6 +155,12 @@ export class Controller {
 			// Offline: the cached data is already in the store. Fail the plan so it is retried later.
 			throw error;
 		}
+	}
+
+	/** Loads the lights of the visible map (a view still being fetched is retried at the next move). */
+	private onViewChange(bounds: ViewBounds, zoom: number): void {
+		const plan = planViewFetch(bounds, zoom);
+		if (plan) this.viewFetcher.run([plan], clock.now()).catch(() => undefined);
 	}
 
 	// ------------------------------------------------------------ GPS
@@ -603,6 +615,7 @@ export class Controller {
 		Object.assign(this.ui.settings, clean);
 		this.store.cacheEnabled = clean.cacheServerData;
 		this.fetcher.reset();
+		this.viewFetcher.reset();
 		if (previousCache && !clean.cacheServerData) this.toast("Server data will no longer be kept on this device");
 	}
 

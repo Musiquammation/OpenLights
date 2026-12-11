@@ -77,3 +77,13 @@ def bbox_around(points: list[tuple[float, float]], margin_m: float) -> tuple[flo
 	mid = math.radians(sum(lats) / len(lats))
 	dlon = math.degrees(margin_m / (EARTH_RADIUS * max(0.01, math.cos(mid))))
 	return min(lats) - dlat, min(lons) - dlon, max(lats) + dlat, max(lons) + dlon
+
+
+def clamp_box(south: float, west: float, north: float, east: float, max_side_m: float) -> tuple[float, float, float, float]:
+	"""Orders the box corners and shrinks each side to max_side_m meters around its center."""
+	south, north = min(south, north), max(south, north)
+	west, east = min(west, east), max(west, east)
+	lat, lon = (south + north) / 2, (west + east) / 2
+	half_lat = min((north - south) / 2, math.degrees(max_side_m / 2 / EARTH_RADIUS))
+	half_lon = min((east - west) / 2, math.degrees(max_side_m / 2 / (EARTH_RADIUS * max(0.01, math.cos(math.radians(lat))))))
+	return lat - half_lat, lon - half_lon, lat + half_lat, lon + half_lon

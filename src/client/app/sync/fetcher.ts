@@ -2,6 +2,7 @@
 //   - when an intersection comes in sight: every light within a radius of it
 //   - when following a route: the lights along the next part of the route
 //   - otherwise: the lights straight ahead on the current axis
+//   - independently of the GPS: the lights of the part of the map on screen (planViewFetch)
 // Distances come from the settings (bounded by the .env maxima).
 
 import { destination, haversine, projectOnPolyline, slicePolyline, type LatLon } from "@/client/app/geo";
@@ -10,7 +11,7 @@ import type { Intersection } from "@/client/app/model/types";
 import type { Settings } from "@/client/app/storage/settings";
 
 export interface FetchPlan {
-	kind: "intersection" | "route" | "axis" | "around";
+	kind: "intersection" | "route" | "axis" | "around" | "view";
 	query: LightsQuery;
 	/** identical keys are not fetched again before the TTL */
 	key: string;
@@ -60,6 +61,30 @@ export function planFetches(input: PlanInput): FetchPlan[] {
 		}
 	}
 	return plans;
+}
+
+export interface ViewBounds {
+	south: number;
+	west: number;
+	north: number;
+	east: number;
+}
+
+/** Below this zoom the map shows more than a city: the view is not fetched. */
+export const MIN_VIEW_ZOOM = 13;
+/** The view is snapped to a grid of this size (degrees, ~1 km): small pans reuse the same key. */
+const VIEW_CELL_DEG = 0.01;
+
+/** The lights of the visible map, whatever the GPS does. Null when zoomed out too far. */
+export function planViewFetch(bounds: ViewBounds, zoom: number): FetchPlan | null {
+	if (zoom < MIN_VIEW_ZOOM) return null;
+	const snap = (value: number, up: boolean) => (up ? Math.ceil(value / VIEW_CELL_DEG) : Math.floor(value / VIEW_CELL_DEG));
+	const [s, w, n, e] = [snap(bounds.south, false), snap(bounds.west, false), snap(bounds.north, true), snap(bounds.east, true)];
+	return {
+		kind: "view",
+		key: `view:${s}:${w}:${n}:${e}`,
+		query: { box: { southWest: { lat: s * VIEW_CELL_DEG, lon: w * VIEW_CELL_DEG }, northEast: { lat: n * VIEW_CELL_DEG, lon: e * VIEW_CELL_DEG } } },
+	};
 }
 
 function gridKey(p: LatLon, sizeM: number): string {

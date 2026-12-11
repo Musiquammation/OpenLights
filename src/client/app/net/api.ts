@@ -14,7 +14,13 @@ export interface Corridor {
 	widthM: number;
 }
 
-export type LightsQuery = { circle: Circle } | { corridor: Corridor };
+/** Rectangle (the part of the map on screen); the server caps its size. */
+export interface Box {
+	southWest: { lat: number; lon: number };
+	northEast: { lat: number; lon: number };
+}
+
+export type LightsQuery = { circle: Circle } | { corridor: Corridor } | { box: Box };
 
 export interface LightsResult {
 	lights: Light[];

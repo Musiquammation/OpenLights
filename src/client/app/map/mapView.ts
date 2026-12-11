@@ -5,6 +5,7 @@ import { destination, type LatLon } from "@/client/app/geo";
 import type { LightColor } from "@/client/app/model/prediction";
 import type { Light } from "@/client/app/model/types";
 import type { Database } from "@/client/app/storage/db";
+import type { ViewBounds } from "@/client/app/sync/fetcher";
 import { createOfflineTileLayer, MAX_ZOOM } from "@/client/app/map/offlineTiles";
 
 /** Same values as the CSS variables of client/style.css */
@@ -22,6 +23,8 @@ export interface MapCallbacks {
 	onLightClick(lightId: number): void;
 	onMapClick(position: LatLon): void;
 	onUserDrag(): void;
+	/** After every pan/zoom, and once at start */
+	onViewChange?(bounds: ViewBounds, zoom: number): void;
 }
 
 export class MapView {
@@ -49,8 +52,15 @@ export class MapView {
 		}).addTo(this.map);
 		this.map.on("click", (e: L.LeafletMouseEvent) => callbacks.onMapClick({ lat: e.latlng.lat, lon: e.latlng.lng }));
 		this.map.on("dragstart", () => callbacks.onUserDrag());
+		this.map.on("moveend", () => this.emitView());
 		// The element may be hidden (x-cloak, background tab) when Leaflet measures it
 		new ResizeObserver(() => this.map.invalidateSize()).observe(element);
+	}
+
+	/** Reports the visible area to onViewChange. */
+	emitView(): void {
+		const b = this.map.getBounds();
+		this.callbacks.onViewChange?.({ south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() }, this.map.getZoom());
 	}
 
 	setPosition(p: LatLon, heading: number | null, accuracy: number, follow: boolean): void {

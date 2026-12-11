@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from server import api, rhythm
+from server import api, geo, rhythm
 from server.config import Config
 from server.db import Database, now_ms
 from server.debug.rhythm_sim import simulate
@@ -45,6 +45,17 @@ class ApiTest(unittest.TestCase):
 	def test_radius_is_capped(self):
 		# node 2 is ~1.1 km away: never returned, even when asking 5 km
 		self.assertEqual(len(self.circle(5000).lights), 4)
+
+	def test_query_box(self):
+		box = pb.Box(south_west=pb.LatLon(lat=LAT - 0.02, lon=LON - 0.02), north_east=pb.LatLon(lat=LAT + 0.02, lon=LON + 0.02))
+		response = api.query_lights(self.ctx, pb.LightsQuery(box=box))
+		# the box also covers node 2 (~1.1 km away), unlike the capped circle
+		self.assertGreater(len(response.lights), len(self.circle(5000).lights))
+		# a huge box is shrunk around its center to MAX_BOX_SIDE_M per side
+		south, west, north, east = geo.clamp_box(LAT - 5, LON - 5, LAT + 5, LON + 5, api.MAX_BOX_SIDE_M)
+		self.assertAlmostEqual(geo.haversine(south, LON, north, LON), api.MAX_BOX_SIDE_M, delta=1)
+		self.assertAlmostEqual(geo.haversine(LAT, west, LAT, east), api.MAX_BOX_SIDE_M, delta=20)
+		self.assertAlmostEqual((south + north) / 2, LAT)
 
 	def test_events_roundtrip(self):
 		light_id = self.circle().lights[0].id
