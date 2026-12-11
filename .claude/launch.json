@@ -4,13 +4,27 @@
 		{
 			"name": "server",
 			"runtimeExecutable": "make",
-			"runtimeArgs": ["server", "debug"],
+			"runtimeArgs": [
+				"server",
+				"debug"
+			],
+			"port": 8020
+		},
+		{
+			"name": "server-nodebug",
+			"runtimeExecutable": "make",
+			"runtimeArgs": [
+				"server"
+			],
 			"port": 8020
 		},
 		{
 			"name": "client",
 			"runtimeExecutable": "make",
-			"runtimeArgs": ["client", "debug"],
+			"runtimeArgs": [
+				"client",
+				"debug"
+			],
 			"port": 5173
 		}
 	]
