@@ -26,6 +26,8 @@ enum LightEventType {
 
 message LightEvent {
 	uint32 light_id = 1;
+	// When the event happened, on the client's clock (the date of the tap or of the
+	// GPS fix), never the reception date: the sending delay would blur the rhythm.
 	double date_ms = 2;
 	LightEventType type = 3;
 	string user_id = 4; // 64 hex chars (256 bits)
@@ -44,6 +46,38 @@ message Light {
 	repeated LightEvent events = 6; // most recent events, sorted by date
 	uint32 total_events = 7; // number of events the server has for this light
 	repeated Outage outages = 8; // open outage reports
+	LightRhythm rhythm = 9; // statistical estimate, absent when there are too few events
+}
+
+// One light plan running from `start_hour` until the next timeslot's start hour
+// (local hours of LightRhythm.time_zone). A plan may run at several times of the
+// day: each run is its own Timeslot, with the same values.
+message Timeslot {
+	uint32 start_hour = 1;
+	bool estimated = 2; // false: not enough data for this plan
+	// Local hour the anchor counts from (the plan's start, every day)
+	uint32 anchor_origin_hour = 3;
+	double cycle_ms = 4;
+	// Duration of everything that is not green (orange included), and its standard error
+	double red_ms = 5;
+	double red_std_ms = 6;
+	// A red starts at anchor_origin_hour + anchor_ms + n * cycle_ms (local time), +- anchor_std_ms
+	double anchor_ms = 7;
+	double anchor_std_ms = 8;
+	uint32 anchors = 9; // number of observations the estimate stands on
+}
+
+// Rhythm of a light estimated by the server from its whole event history
+// (method: skills/light-rhythm).
+message LightRhythm {
+	repeated Timeslot timeslots = 1; // sorted by start_hour
+	string time_zone = 2; // IANA name, e.g. Europe/Paris
+	double orange_ms = 3; // first part of the red; 0 when unknown
+	// The light's most recent desynchronization happened between these dates (0: none)
+	double desync_start_ms = 4;
+	double desync_end_ms = 5;
+	double computed_ms = 6;
+	uint32 event_count = 7; // number of events the estimate was computed from
 }
 
 message Intersection {

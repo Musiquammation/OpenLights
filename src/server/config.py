@@ -54,6 +54,11 @@ class Config:
 	max_intersection_radius: float = 400.0
 	max_route_lookahead: float = 3000.0
 	max_axis_lookahead: float = 1500.0
+	# Rhythm estimation: time zone of the lights (plans follow the local clock), minimum
+	# delay between two estimations of a light, and the history it stands on
+	time_zone: str = "Europe/Paris"
+	rhythm_refresh_s: float = 60.0
+	rhythm_history_days: float = 60.0
 	# CLIENT values the server may need in debug mode (seeding around the start position)
 	dots_start: tuple[float, float] | None = None
 	raw: dict = field(default_factory=dict)
@@ -90,6 +95,9 @@ def load_config(env_path: str | Path | None = None) -> Config:
 	cfg.overpass_url = str(server.get("OVERPASS_URL", cfg.overpass_url))
 	cfg.events_per_light = int(server.get("EVENTS_PER_LIGHT", cfg.events_per_light))
 	cfg.intersection_cluster_m = float(server.get("INTERSECTION_CLUSTER_M", cfg.intersection_cluster_m))
+	cfg.time_zone = str(server.get("TIME_ZONE", cfg.time_zone))
+	cfg.rhythm_refresh_s = float(server.get("RHYTHM_REFRESH_S", cfg.rhythm_refresh_s))
+	cfg.rhythm_history_days = float(server.get("RHYTHM_HISTORY_DAYS", cfg.rhythm_history_days))
 	if "GPS_DOTS_STARTPOS" in client:
 		cfg.dots_start = _floats(client["GPS_DOTS_STARTPOS"], 2)  # type: ignore[assignment]
 	return cfg

@@ -89,7 +89,7 @@ export class LightStore {
 	predict(lightId: number, now: number): Prediction {
 		const light = this.lights.get(lightId);
 		const outage = !!light?.outages.some((o) => !o.resolved);
-		return predict(this.eventsFor(lightId), now, outage);
+		return predict(this.eventsFor(lightId), now, outage, light?.rhythm ?? null);
 	}
 
 	lightsOfIntersection(intersectionId: number): Light[] {

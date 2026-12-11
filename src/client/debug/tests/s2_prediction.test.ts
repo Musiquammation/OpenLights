@@ -1,8 +1,20 @@
-// Section 2: basic rhythm estimation and speed advice.
+// Section 2: rhythm estimation (basic and statistical) and speed advice.
 import { describe, expect, it } from "vitest";
-import { colorAt, computeSchedule, confidenceOf, DEFAULT_ORANGE_MS, greenWindows, predict, STALE_AFTER_MS, switchEvents } from "@/client/app/model/prediction";
+import {
+	colorAt,
+	computeSchedule,
+	confidenceOf,
+	DEFAULT_ORANGE_MS,
+	greenWindows,
+	predict,
+	redProbability,
+	rhythmSchedule,
+	STALE_AFTER_MS,
+	switchEvents,
+	utcOffsetMs,
+} from "@/client/app/model/prediction";
 import { formatRange, speedRanges } from "@/client/app/model/speedAdvice";
-import { EventType } from "@/client/app/model/types";
+import { EventType, type LightRhythm, type RhythmTimeslot } from "@/client/app/model/types";
 import { cycleEvents, USER } from "./helpers";
 
 const T0 = 1_700_000_000_000;
@@ -128,5 +140,99 @@ describe("speed advice", () => {
 	it("no window when the light is too far for the speed limits", () => {
 		const ranges = speedRanges(s, now, 100_000, { ...limits, horizonMs: 60_000 });
 		expect(ranges).toHaveLength(0);
+	});
+});
+
+describe("statistical rhythm (server estimate)", () => {
+	// 2026-01-05 00:00 in Paris (UTC+1)
+	const MIDNIGHT = Date.UTC(2026, 0, 4, 23, 0, 0);
+	const slot = (startHour: number, cycleS: number, redS: number, anchorMs: number): RhythmTimeslot => ({
+		startHour,
+		estimated: true,
+		anchorOriginHour: startHour,
+		cycleMs: cycleS * 1000,
+		redMs: redS * 1000,
+		redStdMs: 200,
+		anchorMs,
+		anchorStdMs: 300,
+		anchors: 100,
+	});
+	const rhythm: LightRhythm = {
+		timeslots: [slot(0, 70, 50, 400), slot(7, 75, 40, 0)],
+		timeZone: "Europe/Paris",
+		orangeMs: 3000,
+		desyncStartMs: 0,
+		desyncEndMs: 0,
+		computedMs: MIDNIGHT,
+		eventCount: 500,
+	};
+	// a red starts at 00:00:00.4 + n * 70 s
+	const redStart = MIDNIGHT + 3 * 70_000 + 400;
+
+	it("computes the local time of the light", () => {
+		expect(utcOffsetMs(MIDNIGHT, "Europe/Paris")).toBe(3_600_000);
+		expect(utcOffsetMs(Date.UTC(2026, 6, 1, 12), "Europe/Paris")).toBe(7_200_000);
+	});
+
+	it("builds the schedule of the running timeslot", () => {
+		const s = rhythmSchedule(rhythm, redStart + 10_000)!;
+		expect(s.source).toBe("rhythm");
+		expect(s.cycleMs).toBe(70_000);
+		expect(s.anchorMs).toBe(redStart);
+		expect(s.greenStartMs).toBe(redStart + 50_000);
+		// the orange is the first part of the red of the model
+		expect(s.orangeMs).toBe(3000);
+		expect(s.redMs).toBe(47_000);
+		expect(s.greenMs).toBe(20_000);
+		expect(s.uncertaintyMs).toBeCloseTo(Math.hypot(300, 200), 5);
+		expect(colorAt(s, redStart + 10_000)).toEqual({ color: "red", remainingMs: 40_000, nextColor: "green" });
+		expect(colorAt(s, redStart + 1000).color).toBe("orange");
+		// 07:00 local: the second plan restarts red
+		const seven = MIDNIGHT + 7 * 3_600_000;
+		const later = rhythmSchedule(rhythm, seven + 10_000)!;
+		expect(later.cycleMs).toBe(75_000);
+		expect(later.anchorMs).toBe(seven);
+	});
+
+	it("gives a continuous probability of red", () => {
+		expect(redProbability(rhythm, redStart + 20_000)).toBeGreaterThan(0.999);
+		expect(redProbability(rhythm, redStart + 60_000)).toBeLessThan(0.001);
+		expect(redProbability(rhythm, redStart)).toBeCloseTo(0.5, 2);
+		expect(redProbability(rhythm, redStart + 50_000)).toBeCloseTo(0.5, 2);
+		expect(redProbability({ ...rhythm, timeslots: [] }, redStart)).toBeNull();
+	});
+
+	it("is used by predict, with the basic estimator as fallback", () => {
+		const now = redStart + 10_000;
+		const p = predict([], now, false, rhythm);
+		expect(p.schedule?.source).toBe("rhythm");
+		expect(p.confidence).toBe("fresh");
+		expect(p.redProbability).toBeGreaterThan(0.99);
+		expect(predict([], now).schedule).toBeNull();
+		const unestimated = { ...rhythm, timeslots: [{ ...slot(0, 70, 50, 400), estimated: false }] };
+		expect(predict(cycleEvents(1, T0, 30, 3, 40, 2), now, false, unestimated).schedule?.source).toBe("basic");
+	});
+
+	it("is stale when the phase is uncertain, desync after a recent desynchronization", () => {
+		const now = redStart + 10_000;
+		const vague = { ...rhythm, timeslots: [{ ...slot(0, 70, 50, 400), anchorStdMs: 5000 }] };
+		expect(predict([], now, false, vague).confidence).toBe("stale");
+		const jumped = { ...rhythm, desyncStartMs: now - 600_000, desyncEndMs: now - 300_000 };
+		expect(predict([], now, false, jumped).confidence).toBe("desync");
+	});
+
+	it("live reports contradicting the estimate switch to the latest reports", () => {
+		// the light now runs a 73 s cycle, reported after the estimate was computed
+		const events = cycleEvents(1, redStart + 15_000, 30, 3, 40, 2);
+		const now = events[events.length - 1].dateMs + 5000;
+		const p = predict(events, now, false, rhythm);
+		expect(p.schedule?.source).toBe("basic");
+		expect(p.confidence).toBe("fresh");
+		// reports agreeing with it (late by a human delay) keep it
+		const agreeing = [
+			{ lightId: 1, dateMs: redStart + 1200, type: EventType.SR, userId: USER },
+			{ lightId: 1, dateMs: redStart + 51_500, type: EventType.SG, userId: USER },
+		];
+		expect(predict(agreeing, redStart + 55_000, false, rhythm).schedule?.source).toBe("rhythm");
 	});
 });

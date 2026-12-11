@@ -1,15 +1,19 @@
 """Section 4: protobuf API and HTTP server."""
 
+import hashlib
+import math
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from server import api
+from server import api, rhythm
 from server.config import Config
-from server.db import Database
+from server.db import Database, now_ms
+from server.debug.rhythm_sim import simulate
 from server.generated import openlights_pb2 as pb
 from server.importer import import_data
 from server.server import create_server
@@ -82,6 +86,60 @@ class ApiTest(unittest.TestCase):
 		self.assertEqual([list(p.light_ids) for p in phases], [ids[:2], ids[2:]])
 		with self.assertRaises(api.ApiError):
 			api.post_phases(self.ctx, pb.PhaseOrder(intersection_id=iid, user_id=USER, phases=[pb.Phase(light_ids=[9999])]))
+
+	def post_simulation(self, light_id, plans):
+		"""A day of simulated reports on `light_id`, ending yesterday at local midnight."""
+		zone = ZoneInfo(self.cfg.time_zone)
+		today = math.floor(rhythm.to_local(now_ms(), zone) / rhythm.DAY) * rhythm.DAY
+		events = [
+			pb.LightEvent(
+				light_id=light_id,
+				date_ms=rhythm.from_local(ts.date, zone),
+				type=ts.event,
+				user_id=hashlib.sha256(ts.user.encode()).hexdigest(),
+			)
+			for ts in simulate(plans, today - rhythm.DAY, 1, 20)
+		]
+		for i in range(0, len(events), api.MAX_BATCH):
+			api.post_events(self.ctx, pb.EventBatch(events=events[i : i + api.MAX_BATCH]))
+
+	def light(self, light_id):
+		return next(l for l in self.circle().lights if l.id == light_id)
+
+	def test_rhythm_estimate(self):
+		self.cfg.rhythm_refresh_s = 0
+		light_id = self.circle().lights[0].id
+		self.assertFalse(self.light(light_id).HasField("rhythm"))
+		self.post_simulation(light_id, [(0, 50, 20)])
+		estimate = self.light(light_id).rhythm
+		self.assertEqual(estimate.time_zone, "Europe/Paris")
+		self.assertEqual(estimate.event_count, self.light(light_id).total_events)
+		slot = estimate.timeslots[0]
+		self.assertTrue(slot.estimated)
+		self.assertEqual(slot.cycle_ms, 70_000)
+		self.assertAlmostEqual(slot.red_ms, 50_000, delta=600)
+		self.assertLess(slot.anchor_std_ms, 1000)
+		# Cached until a new event arrives
+		self.assertEqual(self.light(light_id).rhythm.computed_ms, estimate.computed_ms)
+		batch = pb.EventBatch(events=[pb.LightEvent(light_id=light_id, date_ms=now_ms(), type=pb.SG, user_id=USER)])
+		api.post_events(self.ctx, batch)
+		self.assertGreater(self.light(light_id).rhythm.computed_ms, estimate.computed_ms)
+
+	def test_rhythm_refresh_is_throttled(self):
+		self.cfg.rhythm_refresh_s = 3600
+		light_id = self.circle().lights[0].id
+		self.light(light_id)  # caches "no estimate"
+		self.post_simulation(light_id, [(0, 50, 20)])
+		self.assertFalse(self.light(light_id).HasField("rhythm"))
+		self.cfg.rhythm_refresh_s = 0
+		self.assertTrue(self.light(light_id).HasField("rhythm"))
+
+	def test_events_keep_the_client_date(self):
+		# The date is the client's (when the user tapped), not the reception date
+		light_id = self.circle().lights[0].id
+		tapped = now_ms() - 3_600_000.5
+		api.post_events(self.ctx, pb.EventBatch(events=[pb.LightEvent(light_id=light_id, date_ms=tapped, type=pb.SR, user_id=USER)]))
+		self.assertEqual(self.db.light_history(light_id, 0), [(tapped, pb.SR, USER)])
 
 	def test_outage_resolved_by_new_switch(self):
 		light_id = self.circle().lights[0].id

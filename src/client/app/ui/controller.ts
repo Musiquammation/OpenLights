@@ -177,7 +177,7 @@ export class Controller {
 
 		this.currentTarget = this.findTarget(fix);
 		const passed = this.passDetector.update(fix, fix.heading, this.currentTarget);
-		if (passed) this.onPassed(passed);
+		if (passed) this.onPassed(passed, fix.time);
 		this.updateTargetView();
 	}
 
@@ -191,11 +191,11 @@ export class Controller {
 		return findTargetLight(fix, fix.heading, this.store.lights.values(), { maxDistance });
 	}
 
-	/** Passing a light means it was green (unless the user may run red lights). */
-	private onPassed(light: Light): void {
+	/** Passing a light means it was green (unless the user may run red lights). `dateMs`: the fix that saw it. */
+	private onPassed(light: Light, dateMs: number): void {
 		if (this.ui.manualTargetId === light.id) this.ui.manualTargetId = null;
 		if (!this.settings.autoGreenOnPass) return;
-		this.sendEvent(light.id, EventType.AG, false);
+		this.sendEvent(light.id, EventType.AG, false, dateMs);
 		this.toast(`Passed light #${light.id}: AG sent`, "ok");
 	}
 
@@ -223,7 +223,9 @@ export class Controller {
 		const now = clock.now();
 		const distance = haversine(fix, target.light);
 		const prediction = this.store.predict(target.light.id, now);
-		const limits = { minKmh: this.settings.minSpeedKmh, maxKmh: this.settings.maxSpeedKmh };
+		// keep the switch uncertainty (2 sigma) out of the green windows
+		const marginMs = Math.max(1000, 2 * (prediction.schedule?.uncertaintyMs ?? 0));
+		const limits = { minKmh: this.settings.minSpeedKmh, maxKmh: this.settings.maxSpeedKmh, marginMs };
 		const ranges = prediction.schedule ? speedRanges(prediction.schedule, now, distance, limits) : [];
 		const speedKmh = fix.speed * 3.6;
 		let hint = "";
@@ -252,8 +254,13 @@ export class Controller {
 
 	// ------------------------------------------------------------ events and reports
 
-	private sendEvent(lightId: number, type: EventType, notify = true): LightEvent {
-		const event: LightEvent = { lightId, dateMs: clock.now(), type, userId: this.deps.userId };
+	/**
+	 * Records an event dated on this device's clock when it happened (the tap, or the GPS
+	 * fix), never when it reaches the server: the outbox may send it much later, and the
+	 * rhythm estimation needs the exact date.
+	 */
+	private sendEvent(lightId: number, type: EventType, notify = true, dateMs = clock.now()): LightEvent {
+		const event: LightEvent = { lightId, dateMs, type, userId: this.deps.userId };
 		this.store.addLocalEvent(event);
 		void this.outbox.addEvent(event);
 		if (notify) this.toast(`${eventLabel(type)} sent for light #${lightId}`, "ok");
@@ -312,7 +319,7 @@ export class Controller {
 		if (!light) return;
 		const now = clock.now();
 		const events = this.store.eventsFor(id);
-		const prediction = predict(events, now, light.outages.some((o) => !o.resolved));
+		const prediction = predict(events, now, light.outages.some((o) => !o.resolved), light.rhythm ?? null);
 		const s = prediction.schedule;
 		this.ui.detail = {
 			id,
@@ -322,7 +329,10 @@ export class Controller {
 			totalEvents: light.totalEvents,
 			color: prediction.state?.color ?? "unknown",
 			confidence: prediction.confidence,
-			schedule: s ? `green ${Math.round(s.greenMs / 1000)} s · orange ${Math.round(s.orangeMs / 1000)} s · red ${Math.round(s.redMs / 1000)} s (cycle ${Math.round(s.cycleMs / 1000)} s)` : "unknown",
+			schedule: s
+				? `green ${Math.round(s.greenMs / 1000)} s · orange ${Math.round(s.orangeMs / 1000)} s · red ${Math.round(s.redMs / 1000)} s (cycle ${Math.round(s.cycleMs / 1000)} s)` +
+					(s.source === "rhythm" ? ` · statistical, ±${(2 * s.uncertaintyMs / 1000).toFixed(1)} s` : " · latest reports")
+				: "unknown",
 			lastSync: prediction.lastEvent ? `${eventLabel(prediction.lastEvent.type)} ${relative(prediction.lastEvent.dateMs, now)} by ${shortId(prediction.lastEvent.userId)}` : null,
 			partners: this.store.partners(id),
 			outages: light.outages.filter((o) => !o.resolved).map((o) => `${OutageKind[o.kind]} ${relative(o.dateMs, now)}`),

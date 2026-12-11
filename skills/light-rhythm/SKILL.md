@@ -120,6 +120,17 @@ green windows and the speed advice follow from the same distributions; show the 
 
 ## Porting to the app
 
+**Done**: `src/server/rhythm.py` (port, tests in `src/server/debug/tests/s2_rhythm.py`,
+fast simulator `src/server/debug/rhythm_sim.py`), cached per light in the `rhythms` table
+and sent as `Light.rhythm` (`api.light_rhythm`); client side in `prediction.ts`
+(`rhythmSchedule`, `redProbability`, `rhythmConfidence`). Additions to the prototype: a
+user's epoch also ends after `EPOCH_GAP` (300 s) without event and at the end of their
+history; SO starts the red and the SR after it is dropped (orange = median SO→SR).
+Known limit inherited from the prototype: dropping outliers of the (skewed) tap delays
+shrinks the measured anchor spread, so errors are underestimated and one plan is
+sometimes split into several timeslots (harmless for the prediction, each part is
+estimated on its own).
+
 - **Where**: the estimation needs a light's *full* event history and is heavy (cycle
   search, DP). Do it on the **server** (Python, close to the prototype), on new events
   or periodically, and send the per-timeslot estimate in the protocol (new message,

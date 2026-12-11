@@ -1,7 +1,8 @@
 """SQLite storage of the server.
 
 Every event ever received is kept (date, type, user) for each light: the
-statistical method will be built on top of the complete history later.
+statistical rhythm estimation (rhythm.py) stands on the complete history, and
+its result is cached per light in `rhythms`.
 """
 
 from __future__ import annotations
@@ -78,6 +79,13 @@ CREATE TABLE IF NOT EXISTS outages (
 	resolved INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS outages_light ON outages(light_id);
+-- cached rhythm estimate of a light (JSON), recomputed when new events arrive
+CREATE TABLE IF NOT EXISTS rhythms (
+	light_id INTEGER PRIMARY KEY REFERENCES lights(id),
+	event_count INTEGER NOT NULL,
+	computed_ms REAL NOT NULL,
+	data TEXT NOT NULL
+);
 """
 
 
@@ -306,6 +314,26 @@ class Database:
 			(light_id, limit),
 		).fetchall()
 		return [EventRow(*row) for row in reversed(rows)]
+
+	def light_history(self, light_id: int, since_ms: float) -> list[tuple[float, int, str]]:
+		"""Every (date_ms, type, user_id) of a light since `since_ms`, sorted by date."""
+		return self.connection().execute(
+			"SELECT date_ms, type, user_id FROM events WHERE light_id = ? AND date_ms >= ? ORDER BY date_ms",
+			(light_id, since_ms),
+		).fetchall()
+
+	def get_rhythm(self, light_id: int) -> tuple[int, float, str] | None:
+		"""(event_count, computed_ms, JSON data) of the cached rhythm of a light."""
+		return self.connection().execute(
+			"SELECT event_count, computed_ms, data FROM rhythms WHERE light_id = ?", (light_id,)
+		).fetchone()
+
+	def set_rhythm(self, light_id: int, event_count: int, computed_ms: float, data: str) -> None:
+		with self.connection() as c:
+			c.execute(
+				"INSERT OR REPLACE INTO rhythms(light_id, event_count, computed_ms, data) VALUES (?, ?, ?, ?)",
+				(light_id, event_count, computed_ms, data),
+			)
 
 	def count_light_events(self, light_id: int) -> int:
 		return self.connection().execute("SELECT COUNT(*) FROM events WHERE light_id = ?", (light_id,)).fetchone()[0]

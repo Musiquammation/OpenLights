@@ -84,6 +84,7 @@ export class Api {
 					events: l.events,
 					totalEvents: l.totalEvents,
 					outages: l.outages,
+					rhythm: l.rhythm ?? null,
 					fetchedAt: 0,
 				}),
 			),

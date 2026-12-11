@@ -41,8 +41,41 @@ export interface Light {
 	events: LightEvent[];
 	totalEvents: number;
 	outages: Outage[];
+	/** statistical estimate computed by the server (null: too few events) */
+	rhythm?: LightRhythm | null;
 	/** app time of the last server answer containing this light */
 	fetchedAt: number;
+}
+
+/** One light plan, from `startHour` until the next timeslot's start hour (local hours). */
+export interface RhythmTimeslot {
+	startHour: number;
+	/** false: not enough data for this plan */
+	estimated: boolean;
+	/** local hour the anchor counts from */
+	anchorOriginHour: number;
+	cycleMs: number;
+	/** everything that is not green (orange included) */
+	redMs: number;
+	redStdMs: number;
+	/** a red starts at anchorOriginHour + anchorMs + n * cycleMs (local time) */
+	anchorMs: number;
+	anchorStdMs: number;
+	anchors: number;
+}
+
+/** Rhythm of a light estimated by the server (skills/light-rhythm). */
+export interface LightRhythm {
+	timeslots: RhythmTimeslot[];
+	/** IANA time zone of the start hours */
+	timeZone: string;
+	/** first part of the red; 0 when unknown */
+	orangeMs: number;
+	/** the most recent desynchronization happened between these dates (0: none) */
+	desyncStartMs: number;
+	desyncEndMs: number;
+	computedMs: number;
+	eventCount: number;
 }
 
 export interface PhaseOrder {

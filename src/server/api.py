@@ -3,10 +3,13 @@ so they can be tested without HTTP."""
 
 from __future__ import annotations
 
+import json
+import logging
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from zoneinfo import ZoneInfo
 
-from . import geo
+from . import geo, rhythm
 from .config import Config
 from .db import Database, EventRow, LightRow, now_ms
 from .generated import openlights_pb2 as pb
@@ -15,6 +18,10 @@ VERSION = "0.1.0"
 USER_ID = re.compile(r"^[0-9a-f]{64}$")
 MAX_BATCH = 500
 SWITCH_TYPES = {pb.SR, pb.SG, pb.SO}
+# Below this many switch reports, a light gets no rhythm estimate
+MIN_RHYTHM_EVENTS = 8
+
+log = logging.getLogger("openlights.api")
 
 
 class ApiError(Exception):
@@ -43,9 +50,69 @@ def _fill_light(ctx: Context, light: LightRow, out: pb.Light, max_events: int) -
 		e = out.events.add()
 		e.light_id, e.date_ms, e.type, e.user_id = event.light_id, event.date_ms, event.type, event.user_id
 	out.total_events = ctx.db.count_light_events(light.id)
+	estimate = light_rhythm(ctx, light.id, out.total_events)
+	if estimate is not None:
+		out.rhythm.CopyFrom(estimate)
 	for light_id, kind, user_id, date_ms in ctx.db.open_outages(light.id):
 		o = out.outages.add()
 		o.light_id, o.kind, o.user_id, o.date_ms = light_id, kind, user_id, date_ms
+
+
+def compute_rhythm(ctx: Context, light_id: int, total_events: int) -> dict | None:
+	"""Estimates the rhythm of a light from its history (JSON-able dict, dates in ms)."""
+	cfg = ctx.cfg
+	zone = ZoneInfo(cfg.time_zone)
+	since = now_ms() - cfg.rhythm_history_days * 86_400_000
+	events = ctx.db.light_history(light_id, since)
+	if sum(1 for _, kind, _ in events if kind in SWITCH_TYPES) < MIN_RHYTHM_EVENTS:
+		return None
+	result = rhythm.estimate_light(events, zone)
+	if not any(slot.estimated for slot in result.timeslots):
+		return None
+	desync = result.desync
+	return {
+		"timeslots": [asdict(slot) for slot in result.timeslots],
+		"time_zone": cfg.time_zone,
+		"orange": result.orange,
+		"desync_ms": [rhythm.from_local(desync[0], zone), rhythm.from_local(desync[1], zone)] if desync else None,
+		"event_count": total_events,
+	}
+
+
+def light_rhythm(ctx: Context, light_id: int, total_events: int) -> pb.LightRhythm | None:
+	"""The rhythm of a light, from the cache when no event arrived since (or when it was
+	computed less than RHYTHM_REFRESH_S ago: a busy light is not re-estimated at every query)."""
+	now = now_ms()
+	cached = ctx.db.get_rhythm(light_id)
+	if cached and (cached[0] == total_events or now - cached[1] < ctx.cfg.rhythm_refresh_s * 1000):
+		count, computed, text = cached
+		data = json.loads(text)
+	else:
+		count, computed = total_events, now
+		try:
+			data = compute_rhythm(ctx, light_id, total_events)
+		except Exception:  # an estimation bug must not break the query
+			log.exception("rhythm estimation of light %d failed", light_id)
+			data = None
+		ctx.db.set_rhythm(light_id, count, computed, json.dumps(data))
+	if data is None:
+		return None
+	out = pb.LightRhythm(time_zone=data["time_zone"], orange_ms=data["orange"] * 1000, computed_ms=computed, event_count=count)
+	if data["desync_ms"]:
+		out.desync_start_ms, out.desync_end_ms = data["desync_ms"]
+	for slot in data["timeslots"]:
+		out.timeslots.add(
+			start_hour=slot["start_hour"],
+			estimated=slot["estimated"],
+			anchor_origin_hour=slot["anchor_origin"],
+			cycle_ms=slot["cycle"] * 1000,
+			red_ms=slot["red"] * 1000,
+			red_std_ms=slot["red_std"] * 1000,
+			anchor_ms=slot["anchor"] * 1000,
+			anchor_std_ms=slot["anchor_std"] * 1000,
+			anchors=slot["anchors"],
+		)
+	return out
 
 
 def query_lights(ctx: Context, request: pb.LightsQuery) -> pb.LightsResponse:

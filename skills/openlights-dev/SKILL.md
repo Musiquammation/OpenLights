@@ -14,9 +14,12 @@ description: Layout, conventions and commands of the OpenLights repository (Capa
 - Python never writes bytecode: every script runs `python -B` and the Makefile exports
   `PYTHONDONTWRITEBYTECODE=1`. There is no `__init__.py` (namespace packages); both
   `__pycache__/` and `__init__.py` are git-ignored. Run Python through make or the scripts.
-- `src/client/app/model/prediction.ts` is the **basic** rhythm estimator (most recent
-  durations). The statistical method will replace its internals: keep the exported
-  functions `computeSchedule`, `colorAt`, `greenWindows`, `confidenceOf`, `predict` stable.
+- Rhythm: the server estimates it from the whole history (`src/server/rhythm.py`, see the
+  `light-rhythm` skill) and sends it as `Light.rhythm`; `src/client/app/model/prediction.ts`
+  builds the schedule and P(red) from it, and falls back on the **basic** estimator (most
+  recent durations) without an estimate or when live reports contradict it.
+- Event dates are the client's (`clock.now()` at the tap, the GPS fix date for AG), never
+  the reception date.
 
 ## Layout
 - `protocols/openlights.proto` – the only contract between client and server.
