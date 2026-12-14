@@ -16,7 +16,7 @@ import { options, parseLatLon } from "@/client/app/options";
 import { DotsGpsProvider } from "@/client/app/providers/gps-providers";
 import type { GpsFix, GpsProvider } from "@/client/app/providers/GpsProvider";
 import type { RoutingProvider } from "@/client/app/providers/RoutingProvider";
-import { clearSyncCache, storageEstimate, type Database } from "@/client/app/storage/db";
+import { storageEstimate, type Database } from "@/client/app/storage/db";
 import { saveSettings, type Settings } from "@/client/app/storage/settings";
 import { Fetcher, planFetches, planViewFetch, type FetchPlan, type ViewBounds } from "@/client/app/sync/fetcher";
 import { LightStore } from "@/client/app/sync/lightStore";
@@ -626,10 +626,19 @@ export class Controller {
 		if (previousCache && !clean.cacheServerData) this.toast("Server data will no longer be kept on this device");
 	}
 
+	/** Deletes the light data of this device (events included), then reloads it from the server. */
 	async clearCache(): Promise<void> {
-		if (this.deps.db) await clearSyncCache(this.deps.db);
-		this.toast("Cached light data deleted", "ok");
+		await this.store.clear();
+		this.map.clearLights();
+		this.currentTarget = null;
+		this.passDetector.reset();
+		this.fetcher.reset();
+		this.viewFetcher.reset();
+		this.updateTargetView();
+		this.toast("Light data deleted from this device", "ok");
 		void this.refreshStorage();
+		// Reload what is on screen, and around the position at the next fix
+		this.map.emitView();
 	}
 
 	async refreshTileCount(): Promise<void> {

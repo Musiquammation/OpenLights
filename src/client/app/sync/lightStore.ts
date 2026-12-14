@@ -4,7 +4,7 @@
 import type { LightsResult } from "@/client/app/net/api";
 import { predict, type Prediction } from "@/client/app/model/prediction";
 import type { Intersection, Light, LightEvent, SyncGroup } from "@/client/app/model/types";
-import type { Database } from "@/client/app/storage/db";
+import { clearSyncCache, type Database } from "@/client/app/storage/db";
 
 /** Maximum number of events kept in memory per light. */
 const MAX_EVENTS = 300;
@@ -26,6 +26,15 @@ export class LightStore {
 	private changed(): void {
 		this.partnersCache = null;
 		for (const listener of this.listeners) listener();
+	}
+
+	/** Forgets every light, intersection and group (memory and on-device copy): the next answers start afresh. */
+	async clear(): Promise<void> {
+		this.lights.clear();
+		this.intersections.clear();
+		this.groups.clear();
+		this.changed();
+		if (this.db) await clearSyncCache(this.db);
 	}
 
 	/** Loads the on-device copy of the server data. */

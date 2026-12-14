@@ -351,6 +351,12 @@ export class MapView {
 		this.byCode(() => this.map.fire("moveend"));
 	}
 
+	/** Removes every light marker. */
+	clearLights(): void {
+		this.lightsLayer.clearLayers();
+		this.markers.clear();
+	}
+
 	/** Creates/updates the light markers. */
 	updateLights(lights: Iterable<Light>, colorOf: (light: Light) => LightColor): void {
 		for (const light of lights) {

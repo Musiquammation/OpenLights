@@ -81,6 +81,21 @@ describe("light store", () => {
 		await disabled.merge(result(), T0);
 		expect(await new LightStore(await openDatabase("test-nocache")).loadCache()).toBe(0);
 	});
+
+	it("clear forgets the events kept on the device, so they do not come back", async () => {
+		const db = await openDatabase("test-clear");
+		const store = new LightStore(db, true);
+		const stale = makeLight(1, P.lat, P.lon, 90);
+		stale.events = [{ lightId: 1, dateMs: T0, type: EventType.SR, userId: USER }];
+		await store.merge(result([stale]), T0);
+		await store.clear();
+		expect(store.lights.size).toBe(0);
+		// The server no longer has the event: it must not reappear from memory or from the device
+		await store.merge(result([makeLight(1, P.lat, P.lon, 90)]), T0 + 10);
+		expect(store.lights.get(1)!.events).toEqual([]);
+		expect(await new LightStore(db, true).loadCache()).toBe(1);
+		expect((await db.get("lights", 1))!.events).toEqual([]);
+	});
 });
 
 describe("fetch algorithm", () => {
