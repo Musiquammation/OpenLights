@@ -48,6 +48,9 @@ def _fill_light(ctx: Context, light: LightRow, out: pb.Light, max_events: int) -
 	out.position.lon = light.lon
 	out.approach_bearing = light.approach_bearing
 	out.intersection_id = light.intersection_id
+	for lat, lon in light.approach_path:
+		point = out.approach_path.add()
+		point.lat, point.lon = lat, lon
 	for event in ctx.db.recent_events(light.id, max_events):
 		e = out.events.add()
 		e.light_id, e.date_ms, e.type, e.user_id = event.light_id, event.date_ms, event.type, event.user_id

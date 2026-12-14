@@ -86,6 +86,7 @@ export class Api {
 					lat: l.position.lat,
 					lon: l.position.lon,
 					approachBearing: l.approachBearing,
+					approachPath: (l.approachPath ?? []).map((p: ProtoObject) => ({ lat: p.lat, lon: p.lon })),
 					intersectionId: l.intersectionId,
 					events: l.events,
 					totalEvents: l.totalEvents,

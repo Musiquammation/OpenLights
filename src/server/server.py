@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
 	db = Database(cfg.db_path)
 	log.info("database %s", cfg.db_path)
 
-	if args.force_import or db.count_lights() == 0:
+	if args.force_import or importer.needs_import(db):
 		try:
 			importer.run_import(db, cfg)
 		except Exception as error:

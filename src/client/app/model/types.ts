@@ -1,5 +1,7 @@
 // Client-side data model (mirrors protocols/openlights.proto, camelCase).
 
+import type { LatLon } from "@/client/app/geo";
+
 export enum EventType {
 	SR = 0, // switched to red
 	SG = 1, // switched to green
@@ -37,6 +39,8 @@ export interface Light {
 	lon: number;
 	/** bearing of the traffic facing this light, < 0 when unknown */
 	approachBearing: number;
+	/** the road the facing traffic comes along, from the light upstream (absent/empty: unknown) */
+	approachPath?: LatLon[];
 	intersectionId: number;
 	events: LightEvent[];
 	totalEvents: number;

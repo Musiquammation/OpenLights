@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { clock } from "@/client/app/clock";
 import { Geocoder } from "@/client/app/geocoding";
 import { destination, haversine } from "@/client/app/geo";
-import { findTargetLight, PassDetector } from "@/client/app/model/targeting";
+import { distanceAlongApproach, findTargetLight, PassDetector } from "@/client/app/model/targeting";
 import { EventType } from "@/client/app/model/types";
 import { Api } from "@/client/app/net/api";
 import { ProtoCodec } from "@/client/app/net/proto";
@@ -139,6 +139,32 @@ describe("targeting", () => {
 		expect(findTargetLight(P, 90, [unknown], { maxDistance: 500 })?.light.id).toBe(4);
 	});
 
+	describe("approach road", () => {
+		// A road going north to a light 300 m ahead of P, known over 200 m upstream
+		const at = (north: number, east = 0) => destination(destination(P, 0, north), 90, east);
+		const roadLight = (id: number, east: number) => ({ ...makeLight(id, at(300, east).lat, at(300, east).lon, 0), approachPath: [at(300, east), at(200, east), at(100, east)] });
+
+		it("ignores a light of a parallel road", () => {
+			// The A86 next to a parallel street 60 m away: same direction, never the same road
+			const parallel = roadLight(1, 60);
+			for (const north of [0, 150, 250, 290]) expect(findTargetLight(at(north), 0, [parallel], { maxDistance: 800 }), `at ${north} m`).toBeNull();
+		});
+
+		it("follows the road and measures along it", () => {
+			const ours = roadLight(2, 0);
+			expect(distanceAlongApproach(at(150, 8), 0, ours.approachPath)).toBeCloseTo(150, 0);
+			expect(findTargetLight(at(150, 8), 5, [ours, roadLight(1, 60)], { maxDistance: 800 })?.light.id).toBe(2);
+			// Acquired within 15 m of the road, kept within 30 m
+			expect(findTargetLight(at(150, 22), 0, [ours], { maxDistance: 800 })).toBeNull();
+			expect(findTargetLight(at(150, 22), 0, [ours], { maxDistance: 800, currentId: 2 })?.light.id).toBe(2);
+			// Upstream of the known road: unknown
+			expect(distanceAlongApproach(at(0), 0, ours.approachPath)).toBeNull();
+			// Wrong way, or past the light
+			expect(distanceAlongApproach(at(150), 180, ours.approachPath)).toBeNull();
+			expect(distanceAlongApproach(at(320), 0, ours.approachPath)).toBeNull();
+		});
+	});
+
 	it("detects the passage of a light once", () => {
 		const detector = new PassDetector();
 		const passed: number[] = [];
@@ -193,6 +219,7 @@ describe("client <-> python server", () => {
 		const result = await api.queryLights({ circle: { center: P, radiusM: 30 } });
 		expect(result.lights).toHaveLength(4);
 		expect(result.intersections).toHaveLength(1);
+		for (const light of result.lights) expect(light.approachPath?.[0]).toEqual({ lat: light.lat, lon: light.lon });
 		const id = result.lights[0].id;
 		const t0 = Date.now() - 120_000;
 		const events = [

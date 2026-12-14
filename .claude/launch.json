@@ -19,6 +19,15 @@
 			"port": 8020
 		},
 		{
+			"name": "server-import",
+			"runtimeExecutable": "make",
+			"runtimeArgs": [
+				"server",
+				"import"
+			],
+			"port": 8020
+		},
+		{
 			"name": "client",
 			"runtimeExecutable": "make",
 			"runtimeArgs": [

@@ -207,7 +207,7 @@ export class Controller {
 			this.ui.manualTargetId = null;
 		}
 		const maxDistance = this.route ? this.settings.routeLookahead : this.settings.axisLookahead;
-		return findTargetLight(fix, fix.heading, this.store.lights.values(), { maxDistance });
+		return findTargetLight(fix, fix.heading, this.store.lights.values(), { maxDistance, currentId: this.currentTarget?.light.id });
 	}
 
 	/** Passing a light means it was green (unless the user may run red lights). `dateMs`: the fix that saw it. */

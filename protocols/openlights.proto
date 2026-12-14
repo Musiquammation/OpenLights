@@ -47,6 +47,9 @@ message Light {
 	uint32 total_events = 7; // number of events the server has for this light
 	repeated Outage outages = 8; // open outage reports
 	LightRhythm rhythm = 9; // statistical estimate, absent when there are too few events
+	// The road the facing traffic comes along: from the light, upstream, a few hundred
+	// meters. Empty when unknown (light without way, or imported before this field).
+	repeated LatLon approach_path = 10;
 }
 
 // One light plan running from `start_hour` until the next timeslot's start hour

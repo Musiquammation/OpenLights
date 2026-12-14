@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS lights (
 	-- rounded bearing, part of the identity of a light across imports
 	approach_key INTEGER NOT NULL,
 	intersection_id INTEGER REFERENCES intersections(id),
+	-- JSON [[lat, lon], ...]: the approach road from the light upstream, '' when unknown
+	approach_path TEXT NOT NULL DEFAULT '',
 	UNIQUE (osm_node_id, approach_key)
 );
 CREATE INDEX IF NOT EXISTS lights_position ON lights(lat, lon);
@@ -97,6 +99,7 @@ class LightRow:
 	lon: float
 	approach_bearing: float
 	intersection_id: int
+	approach_path: list[tuple[float, float]]
 
 
 @dataclass
@@ -105,6 +108,15 @@ class EventRow:
 	date_ms: float
 	type: int
 	user_id: str
+
+
+def _encode_path(path: list[tuple[float, float]] | None) -> str:
+	return json.dumps([[round(lat, 6), round(lon, 6)] for lat, lon in path], separators=(",", ":")) if path else ""
+
+
+def _light_row(row: tuple) -> LightRow:
+	*fields, path = row
+	return LightRow(*fields, [(lat, lon) for lat, lon in json.loads(path)] if path else [])
 
 
 def now_ms() -> float:
@@ -124,6 +136,10 @@ class Database:
 		self._lock = threading.Lock()
 		with self.connection() as c:
 			c.executescript(SCHEMA)
+			# Databases created before the approach paths
+			columns = {row[1] for row in c.execute("PRAGMA table_info(lights)")}
+			if "approach_path" not in columns:
+				c.execute("ALTER TABLE lights ADD COLUMN approach_path TEXT NOT NULL DEFAULT ''")
 
 	def connection(self) -> sqlite3.Connection:
 		if self.path == ":memory:":
@@ -181,40 +197,44 @@ class Database:
 	def count_events(self) -> int:
 		return self.connection().execute("SELECT COUNT(*) FROM events").fetchone()[0]
 
-	def upsert_light(self, osm_node_id: int, lat: float, lon: float, approach_bearing: float) -> int:
+	def upsert_light(
+		self, osm_node_id: int, lat: float, lon: float, approach_bearing: float,
+		approach_path: list[tuple[float, float]] | None = None,
+	) -> int:
 		"""Inserts a light if it does not exist yet; returns its id (stable across imports)."""
 		key = -1 if approach_bearing < 0 else round(approach_bearing) % 360
+		path = _encode_path(approach_path)
 		c = self.connection()
 		row = c.execute(
 			"SELECT id FROM lights WHERE osm_node_id = ? AND approach_key = ?", (osm_node_id, key)
 		).fetchone()
 		if row:
-			c.execute("UPDATE lights SET lat = ?, lon = ? WHERE id = ?", (lat, lon, row[0]))
+			c.execute("UPDATE lights SET lat = ?, lon = ?, approach_path = ? WHERE id = ?", (lat, lon, path, row[0]))
 			return row[0]
 		cursor = c.execute(
-			"INSERT INTO lights(osm_node_id, lat, lon, approach_bearing, approach_key) VALUES (?, ?, ?, ?, ?)",
-			(osm_node_id, lat, lon, approach_bearing, key),
+			"INSERT INTO lights(osm_node_id, lat, lon, approach_bearing, approach_key, approach_path) VALUES (?, ?, ?, ?, ?, ?)",
+			(osm_node_id, lat, lon, approach_bearing, key, path),
 		)
 		return int(cursor.lastrowid or 0)
 
 	def lights_in_bbox(self, south: float, west: float, north: float, east: float) -> list[LightRow]:
 		rows = self.connection().execute(
-			"SELECT id, osm_node_id, lat, lon, approach_bearing, COALESCE(intersection_id, 0) FROM lights "
+			"SELECT id, osm_node_id, lat, lon, approach_bearing, COALESCE(intersection_id, 0), approach_path FROM lights "
 			"WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
 			(south, north, west, east),
 		).fetchall()
-		return [LightRow(*row) for row in rows]
+		return [_light_row(row) for row in rows]
 
 	def lights_by_ids(self, ids: list[int]) -> list[LightRow]:
 		if not ids:
 			return []
 		marks = ",".join("?" * len(ids))
 		rows = self.connection().execute(
-			"SELECT id, osm_node_id, lat, lon, approach_bearing, COALESCE(intersection_id, 0) "
+			"SELECT id, osm_node_id, lat, lon, approach_bearing, COALESCE(intersection_id, 0), approach_path "
 			f"FROM lights WHERE id IN ({marks})",
 			ids,
 		).fetchall()
-		return [LightRow(*row) for row in rows]
+		return [_light_row(row) for row in rows]
 
 	def light_exists(self, light_id: int) -> bool:
 		return self.connection().execute("SELECT 1 FROM lights WHERE id = ?", (light_id,)).fetchone() is not None

@@ -32,6 +32,17 @@ DRIVABLE = {
 # Two approaches of the same node closer than this (degrees) are the same light
 SAME_APPROACH_DEG = 25
 
+# Version of what an import stores: a database imported by an older version is
+# re-imported at the next start (2: approach paths)
+IMPORT_VERSION = 2
+
+# Approach paths: the road is followed upstream from the light up to this length (meters)
+APPROACH_PATH_M = 600
+# Into another way, the road goes on only if it turns less than this (degrees)...
+CONTINUE_TURN_DEG = 35
+# ... or less than this when the way has the same name or ref
+SAME_ROAD_TURN_DEG = 70
+
 
 def overpass_query(bbox: tuple[float, float, float, float], area: str = "") -> str:
 	"""Signals of an administrative area (by name) when given, of the bbox otherwise."""
@@ -45,7 +56,9 @@ def overpass_query(bbox: tuple[float, float, float, float], area: str = "") -> s
 [out:json][timeout:180];
 {selection}
 way(bn.signals)["highway"]->.ways;
-(.signals; .ways; node(w.ways););
+node(w.ways)->.waynodes;
+way(bn.waynodes)["highway"]->.near;
+(.signals; .ways; .near; node(w.near););
 out body;
 """
 
@@ -83,9 +96,79 @@ def oneway_of(tags: dict) -> int:
 	return 0
 
 
-def extract_approaches(data: dict) -> list[tuple[int, float, float, list[float]]]:
-	"""Returns [(osm_node_id, lat, lon, [approach bearings])] for every signal node."""
-	nodes: dict[int, tuple[float, float]] = {}
+Point = tuple[float, float]
+# (bearing of the facing traffic, approach path from the light upstream)
+Approach = tuple[float, list[Point]]
+
+
+class RoadGraph:
+	"""Drivable ways as directed edges, to follow a road against the traffic."""
+
+	def __init__(self, nodes: dict[int, Point], ways: list[dict]):
+		self.nodes = nodes
+		# node -> [(upstream node, way id)]: the traffic may drive upstream -> node
+		self.incoming: dict[int, list[tuple[int, int]]] = {}
+		self.road: dict[int, tuple[str, str]] = {}
+		for way in ways:
+			tags = way.get("tags", {})
+			if tags.get("highway") not in DRIVABLE:
+				continue
+			self.road[way["id"]] = (tags.get("name", ""), tags.get("ref", ""))
+			oneway = oneway_of(tags)
+			refs = [ref for ref in way.get("nodes", []) if ref in nodes]
+			for a, b in zip(refs, refs[1:]):
+				if oneway != -1:
+					self.incoming.setdefault(b, []).append((a, way["id"]))
+				if oneway != 1:
+					self.incoming.setdefault(a, []).append((b, way["id"]))
+
+	def same_road(self, way_a: int, way_b: int) -> bool:
+		name_a, ref_a = self.road.get(way_a, ("", ""))
+		name_b, ref_b = self.road.get(way_b, ("", ""))
+		return bool((name_a and name_a == name_b) or (ref_a and ref_a == ref_b))
+
+	def upstream_path(self, light: int, upstream: int, way_id: int, max_length: float = APPROACH_PATH_M) -> list[Point]:
+		"""The road the traffic facing `light` comes along, starting with the light itself.
+
+		It starts on the edge upstream -> light and goes on while the road continues:
+		same way first, then the straightest way (more tolerance for the same name or ref).
+		"""
+		path = [light, upstream]
+		visited = {light, upstream}
+		length = geo.haversine(*self.nodes[light], *self.nodes[upstream])
+		current, downstream, way = upstream, light, way_id
+		while length < max_length:
+			# Direction the traffic drives at `current`
+			heading = geo.bearing(*self.nodes[current], *self.nodes[downstream])
+			best: tuple[float, int, int] | None = None
+			for previous, previous_way in self.incoming.get(current, []):
+				if previous in visited:
+					continue
+				turn = geo.angle_diff(geo.bearing(*self.nodes[previous], *self.nodes[current]), heading)
+				if previous_way == way:
+					allowed, rank = 180.0, 0.0  # the same way always goes on
+				elif self.same_road(previous_way, way):
+					allowed, rank = SAME_ROAD_TURN_DEG, 1000.0
+				else:
+					allowed, rank = CONTINUE_TURN_DEG, 2000.0
+				if turn <= allowed and (best is None or rank + turn < best[0]):
+					best = (rank + turn, previous, previous_way)
+			if best is None:
+				break
+			_, previous, way = best
+			length += geo.haversine(*self.nodes[previous], *self.nodes[current])
+			path.append(previous)
+			visited.add(previous)
+			current, downstream = previous, current
+		return [self.nodes[ref] for ref in path]
+
+
+def extract_lights(data: dict) -> list[tuple[int, float, float, list[Approach]]]:
+	"""Returns [(osm_node_id, lat, lon, [(approach bearing, approach path)])] for every signal node.
+
+	A light without way has one approach: bearing -1, empty path.
+	"""
+	nodes: dict[int, Point] = {}
 	signals: dict[int, dict] = {}
 	ways: list[dict] = []
 	for element in data.get("elements", []):
@@ -96,7 +179,8 @@ def extract_approaches(data: dict) -> list[tuple[int, float, float, list[float]]
 		elif element["type"] == "way":
 			ways.append(element)
 
-	approaches: dict[int, list[float]] = {node_id: [] for node_id in signals}
+	graph = RoadGraph(nodes, ways)
+	approaches: dict[int, list[Approach]] = {node_id: [] for node_id in signals}
 	for way in ways:
 		tags = way.get("tags", {})
 		if tags.get("highway") not in DRIVABLE:
@@ -111,30 +195,39 @@ def extract_approaches(data: dict) -> list[tuple[int, float, float, list[float]]
 			allow_forward = oneway != -1 and direction != "backward"
 			allow_backward = oneway != 1 and direction != "forward"
 			here = nodes[ref]
-			if allow_forward and index > 0 and refs[index - 1] in nodes:
-				approaches[ref].append(geo.bearing(*nodes[refs[index - 1]], *here))
-			if allow_backward and index + 1 < len(refs) and refs[index + 1] in nodes:
-				approaches[ref].append(geo.bearing(*nodes[refs[index + 1]], *here))
+			for allowed, neighbor in ((allow_forward, index - 1), (allow_backward, index + 1)):
+				if allowed and 0 <= neighbor < len(refs) and refs[neighbor] in nodes:
+					upstream = refs[neighbor]
+					path = graph.upstream_path(ref, upstream, way["id"])
+					approaches[ref].append((geo.bearing(*nodes[upstream], *here), path))
 
 	result = []
-	for node_id, bearings in approaches.items():
-		unique: list[float] = []
-		for b in bearings:
-			if all(geo.angle_diff(b, u) > SAME_APPROACH_DEG for u in unique):
-				unique.append(b)
+	for node_id, found in approaches.items():
+		unique: list[Approach] = []
+		for b, path in found:
+			same = next((i for i, (u, _) in enumerate(unique) if geo.angle_diff(b, u) <= SAME_APPROACH_DEG), None)
+			if same is None:
+				unique.append((b, path))
+			elif geo.polyline_length(path) > geo.polyline_length(unique[same][1]):
+				unique[same] = (unique[same][0], path)  # same light: keep the longest road
 		lat, lon = nodes[node_id]
-		result.append((node_id, lat, lon, unique or [-1.0]))
+		result.append((node_id, lat, lon, unique or [(-1.0, [])]))
 	return result
+
+
+def extract_approaches(data: dict) -> list[tuple[int, float, float, list[float]]]:
+	"""Returns [(osm_node_id, lat, lon, [approach bearings])] for every signal node."""
+	return [(node_id, lat, lon, [b for b, _ in found]) for node_id, lat, lon, found in extract_lights(data)]
 
 
 def import_data(db: Database, cfg: Config, data: dict) -> tuple[int, int]:
 	"""Stores the lights of an Overpass answer. Returns (signal nodes, lights)."""
-	extracted = extract_approaches(data)
+	extracted = extract_lights(data)
 	count = 0
 	with db.connection():
-		for node_id, lat, lon, bearings in extracted:
-			for b in bearings:
-				db.upsert_light(node_id, lat, lon, b)
+		for node_id, lat, lon, found in extracted:
+			for b, path in found:
+				db.upsert_light(node_id, lat, lon, b, path)
 				count += 1
 	db.connection().commit()
 	created = db.assign_intersections(cfg.intersection_cluster_m)
@@ -142,8 +235,14 @@ def import_data(db: Database, cfg: Config, data: dict) -> tuple[int, int]:
 	return len(extracted), count
 
 
+def needs_import(db: Database) -> bool:
+	"""Empty database, or imported by an older version of the importer."""
+	return db.count_lights() == 0 or db.get_meta("import_version") != str(IMPORT_VERSION)
+
+
 def run_import(db: Database, cfg: Config) -> tuple[int, int]:
 	data = download(cfg)
 	result = import_data(db, cfg, data)
 	db.set_meta("imported_area", cfg.osm_import_area or ",".join(map(str, cfg.osm_import_bbox)))
+	db.set_meta("import_version", str(IMPORT_VERSION))
 	return result

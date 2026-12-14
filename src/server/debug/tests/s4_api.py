@@ -41,6 +41,9 @@ class ApiTest(unittest.TestCase):
 		response = self.circle()
 		self.assertEqual(len(response.lights), 4)
 		self.assertEqual(len(response.intersections), 1)
+		for light in response.lights:
+			self.assertEqual(len(light.approach_path), 2)
+			self.assertEqual((light.approach_path[0].lat, light.approach_path[0].lon), (LAT, LON))
 
 	def test_radius_is_capped(self):
 		# node 2 is ~1.1 km away: never returned, even when asking 5 km

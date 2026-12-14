@@ -7,7 +7,8 @@ from pathlib import Path
 from server import geo
 from server.config import Config
 from server.db import Database, EventRow
-from server.importer import extract_approaches, import_data, overpass_query
+from server import importer
+from server.importer import extract_approaches, extract_lights, import_data, overpass_query
 from server.debug.fixtures import LAT, LON, OVERPASS, USER
 
 
@@ -29,6 +30,63 @@ class ImportTest(unittest.TestCase):
 		self.assertEqual(len(approaches[3]), 1)  # direction=forward
 		self.assertAlmostEqual(approaches[3][0], 90, delta=1)
 		self.assertEqual(approaches[4], [-1.0])  # no way
+
+	def test_approach_paths(self):
+		lights = {node_id: found for node_id, _, _, found in extract_lights(OVERPASS)}
+		for b, path in lights[1]:
+			self.assertEqual(path[0], (LAT, LON))  # starts at the light
+			self.assertEqual(len(path), 2)  # the ways stop at the neighbor nodes
+			# the traffic comes from path[1] towards the light
+			self.assertLess(geo.angle_diff(geo.bearing(*path[1], *path[0]), b), 1)
+		self.assertEqual(lights[4], [(-1.0, [])])
+
+	def test_approach_path_follows_the_road(self):
+		"""The road goes on straight or under the same name, not into a side street."""
+		d = 0.001  # ~111 m
+		n = lambda i, lat, lon, tags=None: {"type": "node", "id": i, "lat": lat, "lon": lon, **({"tags": tags} if tags else {})}
+		data = {"elements": [
+			n(1, LAT, LON, {"highway": "traffic_signals"}),
+			n(2, LAT - d, LON), n(3, LAT - 2 * d, LON + d * 0.3), n(4, LAT - 3 * d, LON + d * 1.6),
+			n(5, LAT - 2 * d, LON - 2 * d),  # side street, sharp turn
+			n(6, LAT - 2.5 * d, LON),  # straight on, other name
+			{"type": "way", "id": 1, "nodes": [2, 1], "tags": {"highway": "primary", "name": "Main", "oneway": "yes"}},
+			{"type": "way", "id": 2, "nodes": [3, 2], "tags": {"highway": "primary", "name": "Main", "oneway": "yes"}},
+			{"type": "way", "id": 3, "nodes": [4, 3], "tags": {"highway": "primary", "name": "Main", "oneway": "yes"}},
+			{"type": "way", "id": 4, "nodes": [5, 2], "tags": {"highway": "residential", "name": "Side"}},
+			{"type": "way", "id": 5, "nodes": [6, 3], "tags": {"highway": "residential", "name": "Other"}},
+		]}
+		(b, path), = dict((i, f) for i, _, _, f in extract_lights(data))[1]
+		self.assertLess(geo.angle_diff(b, 0), 1)
+		# 1 <- 2 <- 3 (Main, 17 degrees) <- 4 (Main again, a sharper turn than "Other" but the same name)
+		self.assertEqual(path, [(LAT, LON), (LAT - d, LON), (LAT - 2 * d, LON + d * 0.3), (LAT - 3 * d, LON + d * 1.6)])
+
+	def test_older_imports_are_redone(self):
+		with tempfile.TemporaryDirectory() as directory:
+			db = Database(Path(directory) / "db.sqlite")
+			self.assertTrue(importer.needs_import(db))  # empty
+			import_data(db, Config(), OVERPASS)
+			self.assertTrue(importer.needs_import(db))  # imported before the version was stored
+			db.set_meta("import_version", str(importer.IMPORT_VERSION))
+			self.assertFalse(importer.needs_import(db))
+			db.close()
+
+	def test_old_databases_get_the_path_column(self):
+		import sqlite3
+		with tempfile.TemporaryDirectory() as directory:
+			path = Path(directory) / "old.sqlite"
+			c = sqlite3.connect(path)
+			c.execute(
+				"CREATE TABLE lights (id INTEGER PRIMARY KEY, osm_node_id INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, "
+				"approach_bearing REAL NOT NULL, approach_key INTEGER NOT NULL, intersection_id INTEGER, UNIQUE (osm_node_id, approach_key))"
+			)
+			c.execute("INSERT INTO lights VALUES (1, 5, 48.85, 2.35, 90, 90, NULL)")
+			c.commit()
+			c.close()
+			db = Database(path)
+			self.assertEqual(db.lights_by_ids([1])[0].approach_path, [])
+			db.upsert_light(5, 48.85, 2.35, 90, [(48.85, 2.35), (48.85, 2.349)])
+			self.assertEqual(db.lights_by_ids([1])[0].approach_path, [(48.85, 2.35), (48.85, 2.349)])
+			db.close()
 
 	def test_import_is_idempotent(self):
 		with tempfile.TemporaryDirectory() as directory:
