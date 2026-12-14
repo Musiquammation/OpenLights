@@ -112,7 +112,6 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 	height: 30px;
 	background: var(--blue);
 	clip-path: polygon(50% 4%, 92% 94%, 50% 74%, 8% 94%);
-	transition: transform 0.3s;
 }
 .me-arrow.no-heading { clip-path: circle(36%); }
 .destination-pin {

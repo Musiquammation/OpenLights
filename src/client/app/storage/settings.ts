@@ -18,6 +18,10 @@ export interface Settings {
 	maxSpeedKmh: number;
 	/** map follows the position */
 	followPosition: boolean;
+	/** while following: the map turns to the direction of travel */
+	headingUp: boolean;
+	/** while following: the map zooms out when going fast */
+	speedZoom: boolean;
 	/** offline map download area */
 	tileRadiusKm: number;
 	tileMinZoom: number;
@@ -36,6 +40,8 @@ export function defaultSettings(): Settings {
 		minSpeedKmh: 10,
 		maxSpeedKmh: 50,
 		followPosition: true,
+		headingUp: true,
+		speedZoom: true,
 		tileRadiusKm: 1.5,
 		tileMinZoom: 13,
 		tileMaxZoom: 16,
@@ -58,6 +64,8 @@ export function sanitize(settings: Settings): Settings {
 	s.cacheServerData = !!s.cacheServerData;
 	s.autoGreenOnPass = !!s.autoGreenOnPass;
 	s.followPosition = !!s.followPosition;
+	s.headingUp = !!s.headingUp;
+	s.speedZoom = !!s.speedZoom;
 	return s;
 }
 

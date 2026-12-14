@@ -99,6 +99,12 @@ export class Controller {
 					this.toast("Map no longer follows you (tap ◎ to recenter)");
 				}
 			},
+			bottomInset: () => {
+				const dash = document.querySelector(".dash")?.getBoundingClientRect();
+				return dash && dash.height ? Math.max(0, mapElement.getBoundingClientRect().bottom - dash.top) : 0;
+			},
+			onUserRotate: () => this.toast("Map no longer turns with you (tap ◎ to recenter)"),
+			onUserZoom: () => this.toast("Zoom no longer follows your speed (tap ◎ to recenter)"),
 			onViewChange: (bounds, zoom) => this.onViewChange(bounds, zoom),
 		});
 
@@ -169,7 +175,8 @@ export class Controller {
 		this.lastFix = fix;
 		this.ui.speedKmh = Math.round(fix.speed * 3.6);
 		this.ui.accuracy = Math.round(fix.accuracy);
-		this.map.setPosition(fix, fix.heading, fix.accuracy, this.settings.followPosition);
+		const s = this.settings;
+		this.map.setPosition(fix, fix.heading, fix.speed, fix.accuracy, { position: s.followPosition, headingUp: s.headingUp, speedZoom: s.speedZoom });
 		this.trips.add(fix);
 		if (this.trips.trip) this.ui.recordDistanceKm = Math.round(this.trips.trip.distanceM / 100) / 10;
 
