@@ -32,6 +32,36 @@ export interface Outage {
 	resolved: boolean;
 }
 
+/** The road (OpenStreetMap way) a light stands on */
+export interface LightRoad {
+	osmWayId: number;
+	/** "" when the way has none */
+	name: string;
+	/** road number ("D 6"), "" when none */
+	ref: string;
+	/** OSM class: primary, residential... */
+	highway: string;
+	/** speed limit, 0 when unknown */
+	maxspeedKmh: number;
+	oneway: boolean;
+	/** 0 when unknown */
+	lanes: number;
+}
+
+/** "Rue Jean Jaurès (D 6)", the ref alone, or "" */
+export function roadName(road: LightRoad | null | undefined): string {
+	if (!road) return "";
+	if (road.name && road.ref) return `${road.name} (${road.ref})`;
+	return road.name || road.ref;
+}
+
+/** "primary · 50 km/h · one way · 2 lanes" */
+export function roadDetails(road: LightRoad): string {
+	return [road.highway.replace(/_/g, " "), road.maxspeedKmh ? `${road.maxspeedKmh} km/h` : "", road.oneway ? "one way" : "two way", road.lanes ? `${road.lanes} lane${road.lanes > 1 ? "s" : ""}` : ""]
+		.filter(Boolean)
+		.join(" · ");
+}
+
 export interface Light {
 	id: number;
 	osmNodeId: number;
@@ -41,6 +71,8 @@ export interface Light {
 	approachBearing: number;
 	/** the road the facing traffic comes along, from the light upstream (absent/empty: unknown) */
 	approachPath?: LatLon[];
+	/** the road the light stands on (absent/null: unknown) */
+	road?: LightRoad | null;
 	intersectionId: number;
 	events: LightEvent[];
 	totalEvents: number;

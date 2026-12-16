@@ -21,6 +21,8 @@ export interface TargetView {
 	speedOk: boolean | null;
 	hint: string;
 	approach: string;
+	/** name of the road the light stands on, "" when unknown */
+	road: string;
 	lastSync: string | null;
 	totalEvents: number;
 	manual: boolean;
@@ -30,6 +32,10 @@ export interface LightDetail {
 	id: number;
 	intersectionId: number;
 	approach: string;
+	/** road the light stands on: name, details, OSM way (0: unknown) */
+	road: string;
+	roadDetails: string;
+	osmWayId: number;
 	osmNodeId: number;
 	totalEvents: number;
 	color: LightColor;

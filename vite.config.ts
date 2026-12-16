@@ -30,6 +30,11 @@ export default defineConfig({
 				main: resolve(import.meta.dirname, "client/index.html"),
 				dots: resolve(import.meta.dirname, "client/dots.html"),
 			},
+			output: {
+				// The MapLibre worker is copied as is: ".js", a type every web server
+				// (the Android WebView included) serves as JavaScript, unlike ".mjs"
+				assetFileNames: (asset) => (asset.names?.[0]?.endsWith(".mjs") ? "assets/[name]-[hash].js" : "assets/[name]-[hash][extname]"),
+			},
 		},
 	},
 });

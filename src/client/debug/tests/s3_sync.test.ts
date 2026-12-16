@@ -26,6 +26,12 @@ describe("settings", () => {
 		expect(s.maxSpeedKmh).toBe(11);
 	});
 
+	it("frame the next light on a route by default, never, or always", () => {
+		expect(defaultSettings().frameNextLight).toBe("route");
+		expect(sanitize({ ...defaultSettings(), frameNextLight: "always" }).frameNextLight).toBe("always");
+		expect(sanitize({ ...defaultSettings(), frameNextLight: "sometimes" as never }).frameNextLight).toBe("route");
+	});
+
 	it("persist in localStorage", () => {
 		localStorage.removeItem(SETTINGS_KEY);
 		expect(loadSettings().cacheServerData).toBe(true);

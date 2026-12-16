@@ -1,7 +1,9 @@
-// Section 1: options, relative clock, user id, geodesy, .env parsing, light placement (admin).
+// Section 1: options, relative clock, user id, geodesy, .env parsing, light placement (admin), map.
 import { describe, expect, it } from "vitest";
 import { Clock, clock } from "@/client/app/clock";
 import { angleDiff, bearing, destination, haversine, pointAlong, polylineLength, projectOnPolyline, slicePolyline } from "@/client/app/geo";
+import { rotationUnlocked } from "@/client/app/map/gestures";
+import { tileKey, tilesAround, VECTOR_MAX_ZOOM } from "@/client/app/map/offlineTiles";
 import { nearestRoad, placedLight, placeOnRoad, slideTo } from "@/client/app/model/placement";
 import type { Road } from "@/client/app/net/api";
 import { options, parseLatLon } from "@/client/app/options";
@@ -13,6 +15,7 @@ describe("options", () => {
 	it("reads window.OPTIONS over the defaults", () => {
 		expect(options.TIME_SPEED).toBe(10);
 		expect(options.TILE_URL).toContain("{z}");
+		expect(options.MAP_STYLE_URL).toMatch(/^https:/);
 		expect(parseLatLon(" 48.1 , 2.5")).toEqual({ lat: 48.1, lon: 2.5 });
 		expect(() => parseLatLon("nope")).toThrow();
 	});
@@ -116,5 +119,20 @@ describe("light placement (admin)", () => {
 		expect(haversine(moved.position, destination(o, 90, 120))).toBeLessThan(0.5);
 		const end = placedLight(slideTo(placement, destination(o, 90, 500)));
 		expect(haversine(end.position, street.points[1])).toBeLessThan(0.5);
+	});
+});
+
+describe("map", () => {
+	it("turns the map only past the rotation threshold, higher while zooming", () => {
+		expect(rotationUnlocked(10, 1)).toBe(false);
+		expect(rotationUnlocked(-16, 1)).toBe(true);
+		expect(rotationUnlocked(20, 1.6)).toBe(false);
+		expect(rotationUnlocked(26, 1.6)).toBe(true);
+	});
+
+	it("downloads vector tiles only up to their deepest zoom", () => {
+		const tiles = tilesAround({ lat: 48.8, lon: 2.43 }, 2, 12, 18);
+		expect(Math.max(...tiles.map((t) => t.z))).toBe(VECTOR_MAX_ZOOM);
+		expect(tileKey(14, 1, 2)).toBe("v/14/1/2");
 	});
 });

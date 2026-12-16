@@ -9,7 +9,7 @@ from server import geo
 from server.config import Config
 from server.db import Database, EventRow
 from server import importer
-from server.importer import extract_approaches, extract_lights, import_data, overpass_query
+from server.importer import extract_approaches, extract_lights, import_data, overpass_query, parse_maxspeed
 from server.debug.fixtures import LAT, LON, OVERPASS, USER
 
 
@@ -34,12 +34,22 @@ class ImportTest(unittest.TestCase):
 
 	def test_approach_paths(self):
 		lights = {node_id: found for node_id, _, _, found in extract_lights(OVERPASS)}
-		for b, path in lights[1]:
+		for b, path, _road in lights[1]:
 			self.assertEqual(path[0], (LAT, LON))  # starts at the light
 			self.assertEqual(len(path), 2)  # the ways stop at the neighbor nodes
 			# the traffic comes from path[1] towards the light
 			self.assertLess(geo.angle_diff(geo.bearing(*path[1], *path[0]), b), 1)
-		self.assertEqual(lights[4], [(-1.0, [])])
+		self.assertEqual(lights[4], [(-1.0, [], {})])
+
+	def test_maxspeed(self):
+		self.assertEqual([parse_maxspeed(v) for v in ("50", "30 mph", "FR:urban", "FR:zone30", "none", "", "70;50")], [50, 48, 50, 30, 0, 0, 70])
+
+	def test_road_is_stored(self):
+		db = Database(":memory:")
+		light_id = db.upsert_light(9, 48.85, 2.35, 90, [], {"way_id": 7, "name": "Rue X", "ref": "", "highway": "residential", "maxspeed": 30, "oneway": False, "lanes": 2})
+		self.assertEqual(db.lights_by_ids([light_id])[0].road["name"], "Rue X")
+		db.upsert_light(9, 48.85, 2.35, 90, [], {"way_id": 7, "name": "Rue Y"})
+		self.assertEqual(db.lights_by_ids([light_id])[0].road["name"], "Rue Y")
 
 	def test_approach_path_follows_the_road(self):
 		"""The road goes on straight or under the same name, not into a side street."""
@@ -56,8 +66,10 @@ class ImportTest(unittest.TestCase):
 			{"type": "way", "id": 4, "nodes": [5, 2], "tags": {"highway": "residential", "name": "Side"}},
 			{"type": "way", "id": 5, "nodes": [6, 3], "tags": {"highway": "residential", "name": "Other"}},
 		]}
-		(b, path), = dict((i, f) for i, _, _, f in extract_lights(data))[1]
+		(b, path, road), = dict((i, f) for i, _, _, f in extract_lights(data))[1]
 		self.assertLess(geo.angle_diff(b, 0), 1)
+		# The light stands on the way of its approach
+		self.assertEqual(road, {"way_id": 1, "name": "Main", "ref": "", "highway": "primary", "maxspeed": 0, "oneway": True, "lanes": 0})
 		# 1 <- 2 <- 3 (Main, 17 degrees) <- 4 (Main again, a sharper turn than "Other" but the same name)
 		self.assertEqual(path, [(LAT, LON), (LAT - d, LON), (LAT - 2 * d, LON + d * 0.3), (LAT - 3 * d, LON + d * 1.6)])
 

@@ -7,7 +7,7 @@ speed range that reaches it at green, from light synchronizations shared by driv
 - **Training mode**: report the light switches (red/orange/green), link synchronized lights,
   define an intersection phase order, report outages. Passing a light sends an `AG` event.
 
-Client: Capacitor + TypeScript + Alpine.js + Leaflet. Server: Python + SQLite. Protocol: protobuf.
+Client: Capacitor + TypeScript + Alpine.js + MapLibre (OpenFreeMap vector tiles; the GPS simulator page uses Leaflet). Server: Python + SQLite. Protocol: protobuf.
 
 ## Quick start
 

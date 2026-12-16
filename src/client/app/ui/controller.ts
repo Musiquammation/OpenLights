@@ -11,7 +11,7 @@ import { predict } from "@/client/app/model/prediction";
 import { formatRange, speedRanges } from "@/client/app/model/speedAdvice";
 import { canDrive, nearestRoad, placedLight, placeOnRoad, slideTo, type Placement } from "@/client/app/model/placement";
 import { findTargetLight, PassDetector, type Target } from "@/client/app/model/targeting";
-import { approachFromLabel, eventLabel, EventType, OutageKind, type Light, type LightEvent } from "@/client/app/model/types";
+import { approachFromLabel, eventLabel, roadDetails, roadName, EventType, OutageKind, type Light, type LightEvent } from "@/client/app/model/types";
 import type { Api, Road } from "@/client/app/net/api";
 import { options, parseLatLon } from "@/client/app/options";
 import { DotsGpsProvider } from "@/client/app/providers/gps-providers";
@@ -103,7 +103,7 @@ export class Controller {
 	async start(): Promise<void> {
 		const { gps, mapElement, db } = this.deps;
 		const start = gps.last ?? parseLatLon(options.GPS_DOTS_STARTPOS);
-		this.map = new MapView(mapElement, start, db, options.TILE_URL, options.TILE_ATTRIBUTION, {
+		this.map = new MapView(mapElement, start, db, options.MAP_STYLE_URL, {
 			onLightClick: (id) => this.onLightClick(id),
 			onMapClick: (p) => this.onMapClick(p),
 			onUserDrag: () => {
@@ -122,9 +122,11 @@ export class Controller {
 				const b = Math.round((((bearing % 360) + 540) % 360) - 180);
 				if (b !== this.ui.mapBearing) this.ui.mapBearing = b;
 			},
-			onUserZoom: () => this.toast("Zoom no longer follows your speed (tap ◎ to recenter)"),
 			onViewChange: (bounds, zoom) => this.onViewChange(bounds, zoom),
 		});
+
+		// Debug mode: the MapLibre map is reachable from the console
+		if (options.DEBUG) Object.assign(window, { openlightsMap: this.map.map, openlightsView: this.map });
 
 		const cached = await this.store.loadCache();
 		this.ui.lightsLoaded = this.store.lights.size;
@@ -216,6 +218,9 @@ export class Controller {
 		this.fetcher.run(plans, clock.now()).catch(() => undefined);
 
 		this.currentTarget = this.findTarget(fix);
+		// The camera frames the next light: always, or only along a route (Settings)
+		const frame = s.frameNextLight === "always" || (s.frameNextLight === "route" && this.route !== null);
+		this.map.setFocus(frame && this.currentTarget ? this.currentTarget.light : null);
 		const passed = this.passDetector.update(fix, fix.heading, this.currentTarget);
 		if (passed) this.onPassed(passed, fix.time);
 		this.updateTargetView();
@@ -286,6 +291,7 @@ export class Controller {
 			speedOk: ranges.length ? speedKmh >= ranges[0].minKmh - 1 && speedKmh <= ranges[0].maxKmh + 1 : null,
 			hint,
 			approach: approachFromLabel(target.light.approachBearing),
+			road: roadName(target.light.road),
 			lastSync: prediction.lastEvent ? `${eventLabel(prediction.lastEvent.type)} ${relative(prediction.lastEvent.dateMs, now)} by ${shortId(prediction.lastEvent.userId)}` : null,
 			totalEvents: target.light.totalEvents,
 			manual: this.ui.manualTargetId === target.light.id,
@@ -370,6 +376,9 @@ export class Controller {
 			id,
 			intersectionId: light.intersectionId,
 			approach: light.approachBearing >= 0 ? `from ${approachFromLabel(light.approachBearing)} (heading ${Math.round(light.approachBearing)}°)` : "unknown",
+			road: light.road ? roadName(light.road) || "unnamed road" : "unknown",
+			roadDetails: light.road ? roadDetails(light.road) : "",
+			osmWayId: light.road?.osmWayId ?? 0,
 			osmNodeId: light.osmNodeId,
 			totalEvents: light.totalEvents,
 			color: prediction.state?.color ?? "unknown",
@@ -500,7 +509,7 @@ export class Controller {
 		if (!api || !this.ui.admin.verified) return;
 		const light = lightId !== null ? this.store.lights.get(lightId) : undefined;
 		if (lightId !== null && !light) return;
-		const mapCenter = { lat: this.map.map.getCenter().lat, lon: this.map.map.getCenter().lng };
+		const mapCenter = this.map.getCenter();
 		const start: LatLon = light ?? (this.lastFix ? { lat: this.lastFix.lat, lon: this.lastFix.lon } : mapCenter);
 		this.cancelEdit();
 		this.editStart = start;
@@ -508,7 +517,7 @@ export class Controller {
 		this.ui.panel = null;
 		this.ui.edit = { active: true, lightId, step: "loading", roadName: "", canFlip: false };
 		this.settings.followPosition = false;
-		this.map.showPoint(start, 18);
+		this.map.showPoint(start, 17);
 		this.map.setEditLight(start, this.editBearing ?? 0);
 		const sw = destination(destination(start, 180, EDIT_ROADS_M), 270, EDIT_ROADS_M);
 		const ne = destination(destination(start, 0, EDIT_ROADS_M), 90, EDIT_ROADS_M);
@@ -677,7 +686,7 @@ export class Controller {
 		this.ui.search.loading = true;
 		this.ui.search.error = "";
 		try {
-			const near = this.lastFix ?? { lat: this.map.map.getCenter().lat, lon: this.map.map.getCenter().lng };
+			const near = this.lastFix ?? this.map.getCenter();
 			const places = await this.geocoder.search(query, near, abort.signal);
 			if (abort.signal.aborted) return;
 			this.places = places;
@@ -841,7 +850,7 @@ export class Controller {
 
 	async downloadMap(): Promise<void> {
 		const db = this.deps.db;
-		const center = this.lastFix ?? { lat: this.map.map.getCenter().lat, lon: this.map.map.getCenter().lng };
+		const center = this.lastFix ?? this.map.getCenter();
 		if (!db) return;
 		const s = this.settings;
 		const tiles = tilesAround(center, s.tileRadiusKm, s.tileMinZoom, s.tileMaxZoom);
@@ -851,7 +860,7 @@ export class Controller {
 		}
 		this.tileAbort = new AbortController();
 		this.ui.tiles = { ...this.ui.tiles, downloading: true, done: 0, total: tiles.length, failed: 0 };
-		const result = await downloadTiles(db, options.TILE_URL, tiles, (p) => Object.assign(this.ui.tiles, p), this.tileAbort.signal);
+		const result = await downloadTiles(db, this.map.loadedStyle(), tiles, (p) => Object.assign(this.ui.tiles, p), this.tileAbort.signal);
 		this.ui.tiles.downloading = false;
 		this.tileAbort = null;
 		await this.refreshTileCount();

@@ -78,18 +78,13 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 
 /* ------------------------------------------------------------ map */
 
-#map { position: fixed; inset: 0; z-index: 0; background: #f2efe9; /* OSM land color: hides tile seams */ }
+#map { position: fixed; inset: 0; z-index: 0; background: #f2efe9; /* land color while the map loads */ }
 
-/* Sub-pixel gaps between tiles show up as a grid on fractional pixel ratios.
-   With plus-lighter the overlapping edges of neighbor tiles add up to full opacity. */
-#map .leaflet-tile-container img.leaflet-tile { mix-blend-mode: plus-lighter; }
-
-.leaflet-container { font: inherit; }
-.leaflet-control-attribution {
-	font-size: 10px;
-	background: rgb(255 255 255 / 0.75) !important;
-	margin-bottom: calc(var(--dash-h, 200px) + 6px) !important;
-}
+.maplibregl-map { font: inherit; }
+.maplibregl-ctrl-bottom-right { bottom: calc(var(--dash-h, 200px) + 6px); }
+.maplibregl-ctrl-attrib { font-size: 10px; }
+.maplibregl-ctrl-attrib.maplibregl-compact { background: rgb(255 255 255 / 0.75); }
+.light-tooltip .maplibregl-popup-content { padding: 3px 7px; font-size: 12px; font-weight: 600; border-radius: 6px; }
 
 #fatal {
 	position: fixed;
@@ -123,7 +118,6 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 	clip-rule: evenodd;
 }
 
-.route-line { filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.35)); }
 
 /* ------------------------------------------------------------ search */
 
@@ -249,10 +243,11 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 .square.rec.on { background: var(--red); color: white; }
 .square.admin { background: var(--admin); color: white; }
 
-.leaflet-top.leaflet-left { top: auto; bottom: calc(var(--dash-h, 200px) + 22px + var(--bottom)); }
-.leaflet-touch .leaflet-bar { border: 0; box-shadow: var(--shadow); border-radius: var(--r); overflow: hidden; }
-.leaflet-touch .leaflet-bar a { width: 40px; height: 40px; line-height: 40px; color: var(--ink); }
-.leaflet-left .leaflet-control { margin-left: 10px; }
+/* zoom buttons */
+.maplibregl-ctrl-bottom-left { bottom: calc(var(--dash-h, 200px) + 22px + var(--bottom)); }
+.maplibregl-ctrl-bottom-left .maplibregl-ctrl { margin: 0 0 0 10px; }
+.maplibregl-ctrl-group:not(:empty) { border: 0; box-shadow: var(--shadow); border-radius: var(--r); overflow: hidden; }
+.maplibregl-ctrl-group button { width: 40px; height: 40px; }
 
 .debug {
 	position: fixed;
@@ -458,6 +453,8 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 }
 .field span { color: var(--muted); white-space: nowrap; }
 .field input[type="number"] { width: 78px; text-align: right; color: var(--ink); }
+.field small { display: block; color: var(--muted); font-size: 13px; font-weight: 500; }
+.field select { color: var(--ink); }
 
 .toggle { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
 .toggle input { margin: 3px 0 0; width: 18px; height: 18px; accent-color: var(--blue); flex: none; }
@@ -479,7 +476,7 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 .note.error { color: var(--red); }
 
 /* light being placed by an admin */
-.edit-light-icon { background: none; border: 0; cursor: grab; }
+.edit-light-icon { cursor: grab; }
 .edit-light {
 	width: 30px;
 	height: 30px;

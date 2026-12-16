@@ -108,6 +108,9 @@ export class Api {
 					lon: l.position.lon,
 					approachBearing: l.approachBearing,
 					approachPath: (l.approachPath ?? []).map((p: ProtoObject) => ({ lat: p.lat, lon: p.lon })),
+					road: l.road
+						? { osmWayId: l.road.osmWayId, name: l.road.name, ref: l.road.ref, highway: l.road.highway, maxspeedKmh: l.road.maxspeedKmh, oneway: l.road.oneway, lanes: l.road.lanes }
+						: null,
 					intersectionId: l.intersectionId,
 					events: l.events,
 					totalEvents: l.totalEvents,

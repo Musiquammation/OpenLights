@@ -98,6 +98,15 @@ def _fill_light(ctx: Context, light: LightRow, out: pb.Light, max_events: int) -
 	for lat, lon in light.approach_path:
 		point = out.approach_path.add()
 		point.lat, point.lon = lat, lon
+	if light.road:
+		road = light.road
+		out.road.osm_way_id = int(road.get("way_id", 0))
+		out.road.name = str(road.get("name", ""))
+		out.road.ref = str(road.get("ref", ""))
+		out.road.highway = str(road.get("highway", ""))
+		out.road.maxspeed_kmh = int(road.get("maxspeed", 0))
+		out.road.oneway = bool(road.get("oneway", False))
+		out.road.lanes = int(road.get("lanes", 0))
 	for event in ctx.db.recent_events(light.id, max_events):
 		e = out.events.add()
 		e.light_id, e.date_ms, e.type, e.user_id = event.light_id, event.date_ms, event.type, event.user_id
@@ -339,13 +348,13 @@ def admin_save_light(ctx: Context, request: pb.LightEdit) -> pb.Ack:
 	placed = importer.place_light(data, lat, lon, request.approach_bearing, request.osm_way_id)
 	if placed is None:
 		raise ApiError(f"no road within {importer.MAX_SNAP_M:.0f} m")
-	lat, lon, bearing, path = placed
+	lat, lon, bearing, path, road = placed
 	if request.id:
 		light_id = request.id
-		ctx.db.move_light(light_id, lat, lon, bearing, path)
+		ctx.db.move_light(light_id, lat, lon, bearing, path, road)
 		log.warning("admin: light %d moved to %.6f,%.6f (bearing %.0f)", light_id, lat, lon, bearing)
 	else:
-		light_id = ctx.db.create_light(lat, lon, bearing, path)
+		light_id = ctx.db.create_light(lat, lon, bearing, path, road)
 		log.warning("admin: light %d created at %.6f,%.6f (bearing %.0f)", light_id, lat, lon, bearing)
 	ctx.db.assign_intersections(ctx.cfg.intersection_cluster_m)
 	return pb.Ack(ok=True, accepted=1, id=light_id)

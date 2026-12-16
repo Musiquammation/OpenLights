@@ -50,6 +50,20 @@ message Light {
 	// The road the facing traffic comes along: from the light, upstream, a few hundred
 	// meters. Empty when unknown (light without way, or imported before this field).
 	repeated LatLon approach_path = 10;
+	// The road (OpenStreetMap way) the light stands on: the way of its approach.
+	// Absent when unknown (light without way, or imported before this field).
+	LightRoad road = 11;
+}
+
+// The OpenStreetMap way a light stands on, as a client shows it
+message LightRoad {
+	int64 osm_way_id = 1;
+	string name = 2; // "" when the way has none
+	string ref = 3; // road number ("D 6"), "" when none
+	string highway = 4; // OSM class: primary, secondary, residential...
+	uint32 maxspeed_kmh = 5; // speed limit, 0 when unknown
+	bool oneway = 6;
+	uint32 lanes = 7; // 0 when unknown
 }
 
 // One light plan running from `start_hour` until the next timeslot's start hour

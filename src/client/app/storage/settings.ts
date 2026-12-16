@@ -2,6 +2,10 @@
 
 import { options } from "@/client/app/options";
 
+/** When the camera frames the position and the next light: never, while a route is followed, always */
+export type FrameNextLight = "never" | "route" | "always";
+export const FRAME_NEXT_LIGHT: FrameNextLight[] = ["never", "route", "always"];
+
 export interface Settings {
 	/** meters: lights requested around an intersection that comes in sight */
 	intersectionRadius: number;
@@ -22,6 +26,8 @@ export interface Settings {
 	headingUp: boolean;
 	/** while following: the map zooms out when going fast */
 	speedZoom: boolean;
+	/** while following: the camera sits between the position and the next light, zoomed to fit both */
+	frameNextLight: FrameNextLight;
 	/** offline map download area */
 	tileRadiusKm: number;
 	tileMinZoom: number;
@@ -42,9 +48,10 @@ export function defaultSettings(): Settings {
 		followPosition: true,
 		headingUp: true,
 		speedZoom: true,
-		tileRadiusKm: 1.5,
-		tileMinZoom: 13,
-		tileMaxZoom: 16,
+		frameNextLight: "route",
+		tileRadiusKm: 5,
+		tileMinZoom: 10,
+		tileMaxZoom: 14,
 	};
 }
 
@@ -59,13 +66,15 @@ export function sanitize(settings: Settings): Settings {
 	s.minSpeedKmh = clamp(Number(s.minSpeedKmh), 1, 60);
 	s.maxSpeedKmh = clamp(Number(s.maxSpeedKmh), s.minSpeedKmh + 1, 130);
 	s.tileRadiusKm = clamp(Number(s.tileRadiusKm), 0.2, 20);
-	s.tileMinZoom = clamp(Math.round(Number(s.tileMinZoom)), 3, 18);
-	s.tileMaxZoom = clamp(Math.round(Number(s.tileMaxZoom)), s.tileMinZoom, 18);
+	// Vector tiles stop at zoom 14 (VECTOR_MAX_ZOOM): the map draws the deeper zooms from them
+	s.tileMinZoom = clamp(Math.round(Number(s.tileMinZoom)), 3, 14);
+	s.tileMaxZoom = clamp(Math.round(Number(s.tileMaxZoom)), s.tileMinZoom, 14);
 	s.cacheServerData = !!s.cacheServerData;
 	s.autoGreenOnPass = !!s.autoGreenOnPass;
 	s.followPosition = !!s.followPosition;
 	s.headingUp = !!s.headingUp;
 	s.speedZoom = !!s.speedZoom;
+	if (!FRAME_NEXT_LIGHT.includes(s.frameNextLight)) s.frameNextLight = "route";
 	return s;
 }
 

@@ -11,6 +11,9 @@ export interface Options {
 	GPS_PROVIDER: "real" | "dots" | "code";
 	ROUTING_PROVIDER: "osrm" | "straight";
 	GPS_DOTS_STARTPOS: string;
+	/** MapLibre style of the app map (vector tiles) */
+	MAP_STYLE_URL: string;
+	/** Raster tiles of the GPS simulator page (dots.html) */
 	TILE_URL: string;
 	TILE_ATTRIBUTION: string;
 	MAX_TILE_DOWNLOAD: number;
@@ -39,6 +42,7 @@ export const DEFAULT_OPTIONS: Options = {
 	GPS_PROVIDER: "real",
 	ROUTING_PROVIDER: "osrm",
 	GPS_DOTS_STARTPOS: "48.8073,2.4380",
+	MAP_STYLE_URL: "https://tiles.openfreemap.org/styles/liberty",
 	TILE_URL: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
 	TILE_ATTRIBUTION: "© OpenStreetMap contributors",
 	MAX_TILE_DOWNLOAD: 1500,

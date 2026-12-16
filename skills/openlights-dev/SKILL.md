@@ -23,6 +23,15 @@ description: Layout, conventions and commands of the OpenLights repository (Capa
   `/api/admin/roads`, the server snaps the light and computes its approach road
   (`importer.place_light`). Such lights are `manual`: an OSM import never moves them; a created
   light has a negative `osm_node_id`.
+- Each light knows the OSM way it stands on (the way of its approach): `lights.road` (JSON),
+  `Light.road` (`LightRoad`: name, ref, highway, maxspeed, oneway, lanes), filled by the import
+  (`importer.road_of`, `IMPORT_VERSION` 3) and by `place_light`. Older databases need
+  `make server import` to get it.
+- Map: MapLibre with OpenFreeMap vector tiles (`MAP_STYLE_URL`), through the `olmap://` protocol
+  of `src/client/app/map/offlineTiles.ts` (offline tiles "v/z/x/y" in IndexedDB, zoom ≤ 14).
+  MapLibre zooms are one less than Leaflet zooms. The camera loop of `mapView.ts` never calls
+  `jumpTo` while a finger, the mouse or the wheel acts on the map: it would cancel the gesture.
+  `gestures.ts` sets the pinch rotation threshold (degrees). `dots.html` still uses Leaflet + `TILE_URL`.
 - Event dates are the client's (`clock.now()` at the tap, the GPS fix date for AG), never
   the reception date.
 

@@ -36,8 +36,8 @@ DRIVABLE = {
 SAME_APPROACH_DEG = 25
 
 # Version of what an import stores: a database imported by an older version is
-# re-imported at the next start (2: approach paths)
-IMPORT_VERSION = 2
+# re-imported at the next start (2: approach paths, 3: road of each light)
+IMPORT_VERSION = 3
 
 # Approach paths: the road is followed upstream from the light up to this length (meters)
 APPROACH_PATH_M = 600
@@ -100,8 +100,45 @@ def oneway_of(tags: dict) -> int:
 
 
 Point = tuple[float, float]
-# (bearing of the facing traffic, approach path from the light upstream)
-Approach = tuple[float, list[Point]]
+# (bearing of the facing traffic, approach path from the light upstream, road: see road_of)
+Approach = tuple[float, list[Point], dict]
+
+# maxspeed values that are no number (km/h)
+MAXSPEED_ZONES = {"urban": 50, "rural": 80, "zone30": 30, "zone20": 20, "living_street": 20, "motorway": 130, "trunk": 110, "walk": 6}
+
+
+def parse_maxspeed(value: str) -> int:
+	"""km/h of an OSM maxspeed tag ("50", "30 mph", "FR:urban", "FR:zone30"), 0 when unknown."""
+	value = value.strip().lower()
+	if not value:
+		return 0
+	number = value.split(";")[0].split()[0] if value[0].isdigit() else ""
+	if number:
+		try:
+			speed = float(number)
+		except ValueError:
+			return 0
+		return round(speed * 1.609344) if "mph" in value else round(speed)
+	zone = value.split(":", 1)[-1]
+	return MAXSPEED_ZONES.get(zone, 0)
+
+
+def road_of(way: dict) -> dict:
+	"""What a client needs to know of the road (OSM way) a light stands on."""
+	tags = way.get("tags", {})
+	try:
+		lanes = int(tags.get("lanes", "0").split(";")[0])
+	except ValueError:
+		lanes = 0
+	return {
+		"way_id": way["id"],
+		"name": tags.get("name", ""),
+		"ref": tags.get("ref", ""),
+		"highway": tags.get("highway", ""),
+		"maxspeed": parse_maxspeed(tags.get("maxspeed", "")),
+		"oneway": oneway_of(tags) != 0,
+		"lanes": max(lanes, 0),
+	}
 
 
 class RoadGraph:
@@ -170,9 +207,9 @@ class RoadGraph:
 
 
 def extract_lights(data: dict) -> list[tuple[int, float, float, list[Approach]]]:
-	"""Returns [(osm_node_id, lat, lon, [(approach bearing, approach path)])] for every signal node.
+	"""Returns [(osm_node_id, lat, lon, [(approach bearing, approach path, road)])] for every signal node.
 
-	A light without way has one approach: bearing -1, empty path.
+	A light without way has one approach: bearing -1, empty path, no road.
 	"""
 	nodes: dict[int, Point] = {}
 	signals: dict[int, dict] = {}
@@ -205,25 +242,25 @@ def extract_lights(data: dict) -> list[tuple[int, float, float, list[Approach]]]
 				if allowed and 0 <= neighbor < len(refs) and refs[neighbor] in nodes:
 					upstream = refs[neighbor]
 					path = graph.upstream_path(ref, upstream, way["id"])
-					approaches[ref].append((geo.bearing(*nodes[upstream], *here), path))
+					approaches[ref].append((geo.bearing(*nodes[upstream], *here), path, road_of(way)))
 
 	result = []
 	for node_id, found in approaches.items():
 		unique: list[Approach] = []
-		for b, path in found:
-			same = next((i for i, (u, _) in enumerate(unique) if geo.angle_diff(b, u) <= SAME_APPROACH_DEG), None)
+		for b, path, road in found:
+			same = next((i for i, (u, _, _) in enumerate(unique) if geo.angle_diff(b, u) <= SAME_APPROACH_DEG), None)
 			if same is None:
-				unique.append((b, path))
+				unique.append((b, path, road))
 			elif geo.polyline_length(path) > geo.polyline_length(unique[same][1]):
-				unique[same] = (unique[same][0], path)  # same light: keep the longest road
+				unique[same] = (unique[same][0], path, road)  # same light: keep the longest road
 		lat, lon = nodes[node_id]
-		result.append((node_id, lat, lon, unique or [(-1.0, [])]))
+		result.append((node_id, lat, lon, unique or [(-1.0, [], {})]))
 	return result
 
 
 def extract_approaches(data: dict) -> list[tuple[int, float, float, list[float]]]:
 	"""Returns [(osm_node_id, lat, lon, [approach bearings])] for every signal node."""
-	return [(node_id, lat, lon, [b for b, _ in found]) for node_id, lat, lon, found in extract_lights(data)]
+	return [(node_id, lat, lon, [b for b, _, _ in found]) for node_id, lat, lon, found in extract_lights(data)]
 
 
 def import_data(db: Database, cfg: Config, data: dict) -> tuple[int, int]:
@@ -232,8 +269,8 @@ def import_data(db: Database, cfg: Config, data: dict) -> tuple[int, int]:
 	count = 0
 	with db.connection():
 		for node_id, lat, lon, found in extracted:
-			for b, path in found:
-				db.upsert_light(node_id, lat, lon, b, path)
+			for b, path, road in found:
+				db.upsert_light(node_id, lat, lon, b, path, road)
 				count += 1
 	db.connection().commit()
 	created = db.assign_intersections(cfg.intersection_cluster_m)
@@ -357,10 +394,10 @@ def extract_roads(data: dict) -> list[tuple[int, list[Point], int, str]]:
 
 def place_light(
 	data: dict, lat: float, lon: float, approach_bearing: float, way_id: int = 0, max_snap: float = MAX_SNAP_M
-) -> tuple[float, float, float, list[Point]] | None:
+) -> tuple[float, float, float, list[Point], dict] | None:
 	"""Snaps a light on a road of an Overpass answer: the way `way_id` (any way when 0 or
 	absent), the nearest segment. Of the directions the traffic may drive there, keeps the
-	one closest to `approach_bearing`. Returns (lat, lon, approach bearing, approach path)
+	one closest to `approach_bearing`. Returns (lat, lon, approach bearing, approach path, road)
 	or None when no road is within `max_snap` meters."""
 	nodes, ways = _parse(data)
 	candidates = [way for way in ways if way["id"] == way_id] or ways
@@ -395,7 +432,7 @@ def place_light(
 		path = [point] + graph.upstream_path(downstream, upstream, way["id"])[2:]
 	else:
 		path = graph.upstream_path(LIGHT_NODE, upstream, way["id"], exclude=downstream)
-	return point[0], point[1], bearing, path
+	return point[0], point[1], bearing, path, road_of(way)
 
 
 # Id of the placed light in the road graph (OSM ids are positive)

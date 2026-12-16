@@ -139,6 +139,7 @@
 							<span x-text="ui.target.distance + ' m'"></span>
 							<span x-text="'light ' + ui.target.id"></span>
 							<span x-show="ui.target.approach !== '?'" x-text="'from ' + ui.target.approach"></span>
+							<span x-show="ui.target.road" x-text="ui.target.road"></span>
 							<span class="tag" x-show="ui.target.manual">selected</span>
 						</div>
 					</div>
@@ -214,10 +215,15 @@
 			<label class="toggle"><input type="checkbox" x-model="ui.settings.followPosition"><span>Map follows my position</span></label>
 			<label class="toggle"><input type="checkbox" x-model="ui.settings.headingUp"><span>Map turns to my direction<small>Two fingers turn it by hand, the compass puts the north back up</small></span></label>
 			<label class="toggle"><input type="checkbox" x-model="ui.settings.speedZoom"><span>Zoom out when driving fast</span></label>
+			<div class="field"><label>Show the next light<small>The map sits between you and the light, zoomed to fit both</small></label><span><select x-model="ui.settings.frameNextLight">
+				<option value="never">Never</option>
+				<option value="route">On a route</option>
+				<option value="always">Always</option>
+			</select></span></div>
 
 			<h3>Offline map</h3>
 			<div class="field"><label>Radius</label><span><input type="number" min="0.2" step="0.1" x-model.number="ui.settings.tileRadiusKm"> km</span></div>
-			<div class="field"><label>Zoom levels</label><span><input type="number" min="3" max="18" x-model.number="ui.settings.tileMinZoom"> to <input type="number" min="3" max="18" x-model.number="ui.settings.tileMaxZoom"></span></div>
+			<div class="field"><label>Zoom levels</label><span><input type="number" min="3" max="14" x-model.number="ui.settings.tileMinZoom"> to <input type="number" min="3" max="14" x-model.number="ui.settings.tileMaxZoom"></span></div>
 			<p class="note" x-text="ui.tiles.count + ' tiles stored'"></p>
 			<progress x-show="ui.tiles.downloading" :max="ui.tiles.total" :value="ui.tiles.done"></progress>
 			<div class="row-buttons">
@@ -279,6 +285,7 @@
 			<div>
 				<header><h2><i class="swatch" :class="ui.detail.color"></i>Light <span x-text="ui.detail.id"></span></h2><button class="plain" @click="a.open(null)"><svg class="ico"><use href="#i-close"/></svg></button></header>
 				<dl>
+					<dt>Road</dt><dd><span x-text="ui.detail.road"></span><small class="note" x-show="ui.detail.roadDetails" x-text="' · ' + ui.detail.roadDetails"></small> <a x-show="ui.detail.osmWayId > 0" :href="'https://www.openstreetmap.org/way/' + ui.detail.osmWayId" target="_blank">OSM</a></dd>
 					<dt>Approach</dt><dd x-text="ui.detail.approach"></dd>
 					<dt>Intersection</dt><dd x-text="ui.detail.intersectionId"></dd>
 					<dt>Rhythm</dt><dd x-text="ui.detail.schedule"></dd>
