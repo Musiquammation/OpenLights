@@ -1,6 +1,6 @@
 """Admin commands of an OpenLights server (make admin -- <command>).
 
-	check              checks the key: prints "ok <version code> <lights> <events>"
+	status             checks the key: prints "ok <version code> <lights> <events>"
 	version            prints the VERSION_CODE the server runs (public, no key)
 	download [file]    saves the server database (default dist/data/backups/prod-<date>.sqlite)
 	                   and prints the path of the file
@@ -64,7 +64,7 @@ def request(method: str, path: str, data: bytes | None = None, key: bool = True,
 
 def main(argv: list[str]) -> int:
 	command, args = (argv[0], argv[1:]) if argv else ("", [])
-	if command == "check":
+	if command == "status":
 		print(request("GET", "/admin/check", timeout=30).decode().strip())
 	elif command == "version":
 		print(request("GET", "/api/version", key=False, timeout=30).decode().strip())

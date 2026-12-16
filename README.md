@@ -23,7 +23,7 @@ pushing `main` deploys nothing). Every deployment restarts with an empty databas
 `GET /api/version` answers the new `VERSION_CODE` (`src/server/version.py`, checked every 5 s),
 then overwrites the new database with the saved one (`make prod -- -nodb` skips the database).
 The admin endpoints need `ADMIN_KEY`: in the SERVER section of `.env` on your machine, and as a
-secret environment variable on Northflank. `make admin -- check | version | download [file] |
+secret environment variable on Northflank. `make admin -- status | version | download [file] |
 upload <file>` runs them by hand (backups land in `dist/data/backups/`).
 `make gh-pages` builds the browser version with `.env.prod` and publishes it on the `gh-pages`
 branch (GitHub Pages).

@@ -43,7 +43,7 @@ echo "[prod] production runs version $prod_code, deploying version $next"
 
 backup=""
 if [[ $transfer_db -eq 1 ]]; then
-	state=$(admin check)
+	state=$(admin status)
 	echo "[prod] production: $state"
 	backup=$(admin download)
 	echo "[prod] database saved in $backup"
@@ -70,5 +70,5 @@ if [[ -n "$backup" ]]; then
 	state=$(admin upload "$backup")
 	echo "[prod] database restored: $state"
 fi
-state=$(admin check 2>/dev/null || admin version)
+state=$(admin status 2>/dev/null || admin version)
 echo "[prod] done: $state"

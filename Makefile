@@ -14,7 +14,7 @@
 #   make prod                    deploys main on Northflank (branch prod) and keeps the
 #                                production database (scripts/prod.sh); make prod -- -nodb
 #   make admin -- download       admin commands of the production server (scripts/admin.py):
-#                                check | version | download [file] | upload <file>
+#                                status | version | download [file] | upload <file>
 #   make test                    the draft experiment (draft/test.py), in its own
 #                                venv draft/.venv (matplotlib, rich), created if missing
 
