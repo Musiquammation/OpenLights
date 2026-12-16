@@ -29,6 +29,23 @@ export interface LightsResult {
 	serverTimeMs: number;
 }
 
+/** A drivable road (OSM way), to place a light on it (admin). */
+export interface Road {
+	osmWayId: number;
+	points: Array<{ lat: number; lon: number }>;
+	/** 1: the traffic follows the points, -1: against them, 0: both ways */
+	oneway: number;
+	name: string;
+}
+
+/** Creates (id 0) or moves a light (admin); the server snaps it on the road. */
+export interface LightEdit {
+	id: number;
+	position: { lat: number; lon: number };
+	approachBearing: number;
+	osmWayId: number;
+}
+
 export class ApiError extends Error {
 	constructor(message: string, readonly status: number, readonly rejected: boolean) {
 		super(message);
@@ -37,17 +54,21 @@ export class ApiError extends Error {
 
 export class Api {
 	online = false;
+	/** Sent with the admin endpoints (Authorization: Bearer) */
+	adminKey = "";
 
 	constructor(private readonly baseUrl: string, readonly codec: ProtoCodec, private readonly timeoutMs = 8000) {}
 
-	private async call<T>(path: string, requestType: string, responseType: string, body: ProtoObject): Promise<T> {
+	private async call<T>(path: string, requestType: string, responseType: string, body: ProtoObject, timeoutMs = this.timeoutMs): Promise<T> {
 		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+		const timer = setTimeout(() => controller.abort(), timeoutMs);
 		let response: Response;
+		const headers: Record<string, string> = { "Content-Type": "application/x-protobuf" };
+		if (path.startsWith("/api/admin/")) headers.Authorization = `Bearer ${this.adminKey}`;
 		try {
 			response = await fetch(this.baseUrl + path, {
 				method: "POST",
-				headers: { "Content-Type": "application/x-protobuf" },
+				headers,
 				body: this.codec.encode(requestType, body) as BodyInit,
 				signal: controller.signal,
 			});
@@ -130,5 +151,23 @@ export class Api {
 
 	async postOutage(outage: Outage): Promise<number> {
 		return (await this.call<{ id: number }>("/api/outages", "Outage", "Ack", outage)).id;
+	}
+
+	// ------------------------------------------------------------ admin (needs adminKey)
+
+	/** Resolves when the server accepts the admin key (ApiError 403/404 otherwise). */
+	async adminCheck(): Promise<void> {
+		await this.call("/api/admin/check", "HealthRequest", "Ack", {});
+	}
+
+	/** The roads of a box (the server downloads them from OpenStreetMap: may take minutes). */
+	async adminRoads(box: Box): Promise<Road[]> {
+		const raw = await this.call<ProtoObject>("/api/admin/roads", "Box", "RoadsResponse", box, 200_000);
+		return raw.roads.map((r: ProtoObject) => ({ osmWayId: r.osmWayId, points: r.points.map((p: ProtoObject) => ({ lat: p.lat, lon: p.lon })), oneway: r.oneway, name: r.name }));
+	}
+
+	/** Creates or moves a light; returns its id. */
+	async adminSaveLight(edit: LightEdit): Promise<number> {
+		return (await this.call<{ id: number }>("/api/admin/lights", "LightEdit", "Ack", edit, 200_000)).id;
 	}
 }

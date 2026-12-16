@@ -26,6 +26,7 @@
 			<symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><path d="M8.2 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.8"/></symbol>
 			<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 			<symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+			<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 		</defs>
 	</svg>
 
@@ -72,6 +73,15 @@
 			<span><b x-text="ui.nav.destinationLabel"></b> · <span x-text="ui.nav.distanceKm + ' km'"></span></span>
 			<button class="plain" @click="a.stopNavigation()">End</button>
 		</div>
+		<div class="strip admin" x-show="ui.edit.active">
+			<span x-text="ui.edit.step === 'loading' ? 'Loading the roads…'
+				: ui.edit.step === 'road' ? 'Tap the road of the light'
+				: ui.edit.step === 'saving' ? 'Saving…'
+				: 'Drag the light along ' + (ui.edit.roadName || 'the road')"></span>
+			<button class="plain" x-show="ui.edit.step === 'drag' && ui.edit.canFlip" @click="a.flipEdit()" title="Face the traffic of the other direction">Flip</button>
+			<button class="plain strong" x-show="ui.edit.step === 'drag'" @click="a.saveEdit()" x-text="ui.edit.lightId === null ? 'Create' : 'Move here'"></button>
+			<button class="plain" x-show="ui.edit.step !== 'saving'" @click="a.cancelEdit()">Cancel</button>
+		</div>
 		<div class="strip link" x-show="ui.link.active">
 			<span x-text="ui.link.firstId === null ? 'Tap the first light' : 'Tap the light in sync with ' + ui.link.firstId"></span>
 			<button class="plain" @click="a.cancelLink()">Cancel</button>
@@ -82,6 +92,7 @@
 	<div class="side">
 		<button class="square" @click="a.recenter()" :class="{ on: ui.settings.followPosition }" title="Follow my position"><svg class="ico"><use href="#i-locate"/></svg></button>
 		<button class="square rec" @click="a.toggleRecording()" :class="{ on: ui.recording }" title="Record the trip"><svg class="ico"><use href="#i-rec"/></svg></button>
+		<button class="square admin" x-show="ui.admin.verified && !ui.edit.active" @click="a.createLight()" title="Create a light (admin)"><svg class="ico"><use href="#i-plus"/></svg></button>
 	</div>
 
 	<div class="debug" x-show="ui.debug">
@@ -217,6 +228,15 @@
 			<p class="note" x-text="ui.storage"></p>
 			<div class="row-buttons"><button type="button" class="btn danger" @click="a.clearCache()">Delete light data on this device</button></div>
 			<p class="note">Lights and their events are reloaded from the server. Your downloaded map and trips are kept.</p>
+
+			<h3>Admin</h3>
+			<div class="field"><label>Admin key</label><input type="password" autocomplete="off" x-model="ui.admin.key" @change.stop @keydown.enter.prevent="a.verifyAdmin()" :disabled="ui.admin.verified"></div>
+			<p class="note admin-note" x-show="ui.admin.verified">Admin mode on: create lights with the purple + button, move them from their sheet.</p>
+			<p class="note error" x-show="!ui.admin.verified && ui.admin.message" x-text="ui.admin.message"></p>
+			<div class="row-buttons">
+				<button type="button" class="btn admin" x-show="!ui.admin.verified" :disabled="!ui.admin.key || ui.admin.checking" @click="a.verifyAdmin()" x-text="ui.admin.checking ? 'Checking…' : 'Verify'"></button>
+				<button type="button" class="btn" x-show="ui.admin.verified" @click="a.forgetAdmin()">Forget the key</button>
+			</div>
 		</form>
 	</aside>
 
@@ -263,12 +283,13 @@
 					<dt>Events</dt><dd x-text="ui.detail.totalEvents"></dd>
 					<dt>In sync with</dt><dd x-text="ui.detail.partners.length ? ui.detail.partners.join(', ') : 'none'"></dd>
 					<dt>Outages</dt><dd x-text="ui.detail.outages.length ? ui.detail.outages.join(', ') : 'none'"></dd>
-					<dt>OSM node</dt><dd><a :href="'https://www.openstreetmap.org/node/' + ui.detail.osmNodeId" target="_blank" x-text="ui.detail.osmNodeId"></a></dd>
+					<dt>OSM node</dt><dd><a x-show="ui.detail.osmNodeId > 0" :href="'https://www.openstreetmap.org/node/' + ui.detail.osmNodeId" target="_blank" x-text="ui.detail.osmNodeId"></a><span x-show="ui.detail.osmNodeId <= 0">none (placed by an admin)</span></dd>
 				</dl>
 				<div class="row-buttons">
 					<button class="btn primary" x-show="ui.mode === 'training'" @click="a.selectTarget(ui.detail.id)">Select as target</button>
 					<button class="btn" @click="a.startLink(ui.detail.id)">Link with…</button>
 					<button class="btn" @click="a.openPhases(ui.detail.id)">Intersection phases</button>
+					<button class="btn admin" x-show="ui.admin.verified" @click="a.moveLight(ui.detail.id)">Move</button>
 				</div>
 				<h3>Report an outage</h3>
 				<div class="row-buttons">

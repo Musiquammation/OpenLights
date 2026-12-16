@@ -36,7 +36,7 @@ def make_handler(ctx: api.Context):
 		def _cors(self) -> None:
 			self.send_header("Access-Control-Allow-Origin", "*")
 			self.send_header("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
-			self.send_header("Access-Control-Allow-Headers", "Content-Type")
+			self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
 		def _send(self, status: int, body: bytes, content_type: str = CONTENT_TYPE) -> None:
 			self.send_response(status)
@@ -55,17 +55,22 @@ def make_handler(ctx: api.Context):
 		def _text(self, status: int, text: str) -> None:
 			self._send(status, (text + "\n").encode(), "text/plain; charset=utf-8")
 
-		def _is_admin(self) -> bool:
-			"""Admin endpoints need "Authorization: Bearer <ADMIN_KEY>"; sends the error otherwise."""
+		def _admin_refusal(self) -> tuple[int, str] | None:
+			"""Admin endpoints need "Authorization: Bearer <ADMIN_KEY>": (status, reason) otherwise."""
 			if not ctx.cfg.admin_key:
-				self._text(404, "admin endpoints disabled (no ADMIN_KEY)")
-				return False
+				return 404, "admin endpoints disabled (no ADMIN_KEY)"
 			given = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
 			if not hmac.compare_digest(given.encode(), ctx.cfg.admin_key.encode()):
 				log.warning("admin %s %s refused (bad key) from %s", self.command, self.path, self.address_string())
-				self._text(403, "bad admin key")
-				return False
-			return True
+				return 403, "bad admin key"
+			return None
+
+		def _is_admin(self) -> bool:
+			"""Checks the admin key; sends the error (text) otherwise."""
+			refusal = self._admin_refusal()
+			if refusal:
+				self._text(*refusal)
+			return refusal is None
 
 		def do_GET(self):  # noqa: N802
 			if self.path == "/":
@@ -113,6 +118,12 @@ def make_handler(ctx: api.Context):
 
 		def do_POST(self):  # noqa: N802
 			route = api.ROUTES.get(self.path)
+			if route is None and self.path in api.ADMIN_ROUTES:
+				refusal = self._admin_refusal()
+				if refusal:
+					self._send(refusal[0], api.pb.Ack(ok=False, message=refusal[1]).SerializeToString())
+					return
+				route = api.ADMIN_ROUTES[self.path]
 			if route is None:
 				self._send(404, api.pb.Ack(ok=False, message="unknown endpoint").SerializeToString())
 				return

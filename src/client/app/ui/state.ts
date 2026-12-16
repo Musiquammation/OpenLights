@@ -41,6 +41,26 @@ export interface LightDetail {
 	recent: Array<{ date: string; type: string; user: string }>;
 }
 
+/** Admin mode: unlocked by the server's ADMIN_KEY (Settings) */
+export interface AdminState {
+	key: string;
+	verified: boolean;
+	checking: boolean;
+	message: string;
+}
+
+/** A light being created or moved by an admin */
+export interface LightEditState {
+	active: boolean;
+	/** null: a new light */
+	lightId: number | null;
+	/** loading the roads, choosing one, sliding the light along it, sending it */
+	step: "loading" | "road" | "drag" | "saving";
+	roadName: string;
+	/** the chosen road is two-way: the facing traffic may be flipped */
+	canFlip: boolean;
+}
+
 export interface Toast {
 	id: number;
 	text: string;
@@ -79,6 +99,8 @@ export interface UiState {
 	phaseEditor: { intersectionId: number; lights: Array<{ id: number; label: string; phase: number }>; phaseCount: number } | null;
 	tiles: { count: number; downloading: boolean; done: number; total: number; failed: number };
 	storage: string;
+	admin: AdminState;
+	edit: LightEditState;
 	toasts: Toast[];
 	dotsBlocked: boolean;
 	userId: string;
@@ -116,6 +138,8 @@ export function createUiState(settings: Settings, userId: string, userIdShort: s
 		phaseEditor: null,
 		tiles: { count: 0, downloading: false, done: 0, total: 0, failed: 0 },
 		storage: "",
+		admin: { key: "", verified: false, checking: false, message: "" },
+		edit: { active: false, lightId: null, step: "loading", roadName: "", canFlip: false },
 		toasts: [],
 		dotsBlocked: false,
 		userId,

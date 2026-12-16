@@ -18,6 +18,7 @@
 	--green: #16a34a;
 	--unknown: #9a9a94;
 	--blue: #1f5ba8; /* French direction-sign blue: route, selection, primary actions */
+	--admin: #7c3aed; /* admin tools only (create / move lights) */
 	--r: 8px;
 	--shadow: 0 1px 2px rgb(0 0 0 / 0.12), 0 6px 18px rgb(0 0 0 / 0.10);
 	--top: env(safe-area-inset-top, 0px);
@@ -205,6 +206,8 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 	box-shadow: var(--shadow);
 }
 .strip.nav { background: var(--blue); }
+.strip.admin { background: var(--admin); }
+.strip button.strong { background: white; color: var(--admin); }
 .strip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .strip button.plain { color: white; background: rgb(255 255 255 / 0.14); }
 .strip .ico { width: 18px; height: 18px; }
@@ -232,6 +235,7 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 .square.on { color: var(--blue); }
 .square.rec { color: var(--red); }
 .square.rec.on { background: var(--red); color: white; }
+.square.admin { background: var(--admin); color: white; }
 
 .leaflet-top.leaflet-left { top: auto; bottom: calc(var(--dash-h, 200px) + 22px + var(--bottom)); }
 .leaflet-touch .leaflet-bar { border: 0; box-shadow: var(--shadow); border-radius: var(--r); overflow: hidden; }
@@ -458,6 +462,20 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 .btn:active { background: var(--paper-2); }
 .btn.primary { background: var(--blue); border-color: var(--blue); color: white; }
 .btn.danger { color: var(--red); }
+.btn.admin { background: var(--admin); border-color: var(--admin); color: white; }
+.note.admin-note { color: var(--admin); }
+.note.error { color: var(--red); }
+
+/* light being placed by an admin */
+.edit-light-icon { background: none; border: 0; cursor: grab; }
+.edit-light {
+	width: 30px;
+	height: 30px;
+	border-radius: 50%;
+	background: var(--admin);
+	border: 4px solid white;
+	box-shadow: 0 0 0 2px var(--admin), var(--shadow);
+}
 progress { width: 100%; accent-color: var(--blue); }
 
 table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }

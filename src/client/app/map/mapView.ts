@@ -17,6 +17,9 @@ export const COLORS: Record<LightColor, string> = {
 	unknown: "#9a9a94",
 };
 
+/** Color of the admin tools (same as --admin in client/style.css) */
+export const ADMIN_COLOR = "#7c3aed";
+
 /** Lights are drawn a few meters before their node, on their approach road. */
 const MARKER_OFFSET_M = 9;
 
@@ -101,6 +104,12 @@ export class MapView {
 	private tripLine: L.Layer | null = null;
 	private highlightIds = new Set<number>();
 	private targetId: number | null = null;
+	// Admin light placement
+	private roadsLayer = L.layerGroup();
+	private editMarker: L.Marker | null = null;
+	private editArrow: L.Polyline | null = null;
+	/** Releasing a dragged marker also clicks the map: that click is ignored */
+	private editDragEnd = 0;
 
 	// Camera while following
 	private follow: FollowMode = { position: true, headingUp: true, speedZoom: true };
@@ -151,6 +160,7 @@ export class MapView {
 		L.control.zoom({ position: "topleft" }).addTo(this.map);
 		// Compass: shown while the map is turned, a tap puts the north up
 		L.control.rotate({ position: "topleft", closeOnZeroBearing: true, visualizePitch: false }).addTo(this.map);
+		this.roadsLayer.addTo(this.map);
 		this.lightsLayer.addTo(this.map);
 		this.accuracy = L.circle([center.lat, center.lon], { radius: 10, weight: 0, fillOpacity: 0.12, interactive: false }).addTo(this.map);
 		this.me = L.marker([center.lat, center.lon], {
@@ -158,7 +168,10 @@ export class MapView {
 			interactive: false,
 			zIndexOffset: 1000,
 		}).addTo(this.map);
-		this.map.on("click", (e: L.LeafletMouseEvent) => callbacks.onMapClick({ lat: e.latlng.lat, lon: e.latlng.lng }));
+		this.map.on("click", (e: L.LeafletMouseEvent) => {
+			if (performance.now() - this.editDragEnd < 400) return;
+			callbacks.onMapClick({ lat: e.latlng.lat, lon: e.latlng.lng });
+		});
 		this.map.on("dragstart", () => {
 			this.follow = { ...this.follow, position: false };
 			callbacks.onUserDrag();
@@ -361,8 +374,8 @@ export class MapView {
 	updateLights(lights: Iterable<Light>, colorOf: (light: Light) => LightColor): void {
 		for (const light of lights) {
 			let marker = this.markers.get(light.id);
+			const p = light.approachBearing >= 0 ? destination(light, (light.approachBearing + 180) % 360, MARKER_OFFSET_M) : light;
 			if (!marker) {
-				const p = light.approachBearing >= 0 ? destination(light, (light.approachBearing + 180) % 360, MARKER_OFFSET_M) : light;
 				marker = L.circleMarker([p.lat, p.lon], { radius: 6, weight: 2, color: "#ffffff", fillOpacity: 1, className: "light-marker" });
 				marker.on("click", (e) => {
 					L.DomEvent.stopPropagation(e);
@@ -372,6 +385,9 @@ export class MapView {
 				marker.addTo(this.lightsLayer);
 				this.markers.set(light.id, marker);
 			}
+			// A light moved by an admin
+			const shown = marker.getLatLng();
+			if (Math.abs(shown.lat - p.lat) > 1e-7 || Math.abs(shown.lng - p.lon) > 1e-7) marker.setLatLng([p.lat, p.lon]);
 			const isTarget = light.id === this.targetId;
 			const highlighted = this.highlightIds.has(light.id);
 			marker.setStyle({
@@ -381,6 +397,80 @@ export class MapView {
 			});
 			marker.setRadius(isTarget ? 9 : 6);
 		}
+	}
+
+	// ------------------------------------------------------------ admin light placement
+
+	/** Draws the roads a light may be placed on (`selected`: index of the chosen one), or removes them. */
+	setRoads(roads: Array<{ points: LatLon[] }> | null, selected: number | null = null): void {
+		this.roadsLayer.clearLayers();
+		roads?.forEach((road, i) => {
+			const chosen = i === selected;
+			L.polyline(
+				road.points.map((p) => [p.lat, p.lon] as [number, number]),
+				{ color: ADMIN_COLOR, weight: chosen ? 8 : 4, opacity: chosen ? 0.9 : 0.45, lineCap: "round", interactive: false },
+			).addTo(this.roadsLayer);
+		});
+	}
+
+	/**
+	 * Shows the light being placed at `p`, with an arrow for the traffic facing it
+	 * (`bearing`), or removes it (null). `onDrag` returns where the dragged light goes.
+	 */
+	setEditLight(p: LatLon | null, bearing = 0, onDrag?: (to: LatLon) => { position: LatLon; bearing: number }): void {
+		if (!p) {
+			this.editMarker?.remove();
+			this.editArrow?.remove();
+			this.editMarker = this.editArrow = null;
+			return;
+		}
+		if (!this.editMarker) {
+			this.editMarker = L.marker([p.lat, p.lon], {
+				icon: L.divIcon({ className: "edit-light-icon", html: '<div class="edit-light"></div>', iconSize: [30, 30], iconAnchor: [15, 15] }),
+				draggable: true,
+				autoPan: true,
+				zIndexOffset: 2000,
+			}).addTo(this.map);
+			this.editMarker.on("dragend", () => (this.editDragEnd = performance.now()));
+		}
+		const marker = this.editMarker;
+		marker.off("drag");
+		if (onDrag) {
+			marker.on("drag", () => {
+				const to = marker.getLatLng();
+				const placed = onDrag({ lat: to.lat, lon: to.lng });
+				marker.setLatLng([placed.position.lat, placed.position.lon]);
+				this.drawArrow(placed.position, placed.bearing);
+			});
+		}
+		marker.setLatLng([p.lat, p.lon]);
+		this.drawArrow(p, bearing);
+	}
+
+	/** Arrow on the road, pointing to the light in the direction of the traffic facing it. */
+	private drawArrow(p: LatLon, bearing: number): void {
+		const tail = destination(p, (bearing + 180) % 360, 28);
+		const tip = destination(p, (bearing + 180) % 360, 6);
+		const left = destination(tip, (bearing + 180 + 35) % 360, 8);
+		const right = destination(tip, (bearing + 180 - 35) % 360, 8);
+		const lines: Array<Array<[number, number]>> = [
+			[[tail.lat, tail.lon], [tip.lat, tip.lon]],
+			[[left.lat, left.lon], [tip.lat, tip.lon], [right.lat, right.lon]],
+		];
+		if (this.editArrow) this.editArrow.setLatLngs(lines);
+		else this.editArrow = L.polyline(lines, { color: ADMIN_COLOR, weight: 4, lineCap: "round", lineJoin: "round", interactive: false }).addTo(this.map);
+	}
+
+	/** Meters per screen pixel at the center of the map. */
+	metersPerPixel(): number {
+		const center = this.map.getCenter();
+		return (40075016.686 * Math.cos((center.lat * Math.PI) / 180)) / 2 ** (this.map.getZoom() + 8);
+	}
+
+	/** Centers the map on a point (zoom at least `minZoom`), without following the position. */
+	showPoint(p: LatLon, minZoom = 17): void {
+		this.follow = { ...this.follow, position: false };
+		this.byCode(() => this.map.setView([p.lat, p.lon], Math.max(this.map.getZoom(), minZoom)));
 	}
 
 	setTarget(lightId: number | null): void {

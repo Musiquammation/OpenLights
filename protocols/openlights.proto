@@ -199,3 +199,33 @@ message HealthResponse {
 	uint32 events = 4;
 	double time_speed = 5;
 }
+
+// ---------------------------------------------------------------- admin
+// Every /api/admin/... endpoint needs the header "Authorization: Bearer <ADMIN_KEY>":
+// 404 when the server has no ADMIN_KEY, 403 with a wrong key (Ack in the body).
+
+// POST /api/admin/check (request = HealthRequest) -> Ack: ok when the key is right
+
+// A drivable road (one OpenStreetMap way), to place a light on it
+message Road {
+	int64 osm_way_id = 1;
+	repeated LatLon points = 2; // in the order of the way's nodes
+	int32 oneway = 3; // 1: the traffic follows the points, -1: against them, 0: both ways
+	string name = 4;
+}
+
+// POST /api/admin/roads (request = Box, shrunk by the server around its center)
+message RoadsResponse {
+	repeated Road roads = 1;
+}
+
+// POST /api/admin/lights -> Ack (id of the light)
+// Creates (id = 0) or moves a light. The server snaps the position on the road
+// (osm_way_id when given, the nearest road otherwise), takes the driving direction
+// closest to approach_bearing and computes the approach road itself.
+message LightEdit {
+	uint32 id = 1;
+	LatLon position = 2;
+	double approach_bearing = 3; // bearing of the traffic facing the light
+	int64 osm_way_id = 4; // 0: nearest road
+}

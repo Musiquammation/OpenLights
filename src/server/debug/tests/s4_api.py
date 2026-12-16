@@ -284,5 +284,115 @@ class AdminTest(unittest.TestCase):
 		self.assertEqual(self.db.count_lights(), 7)
 
 
+class AdminLightsTest(unittest.TestCase):
+	"""Lights created and moved by an admin (roads from the fixture instead of Overpass)."""
+
+	def setUp(self):
+		self.directory = tempfile.TemporaryDirectory()
+		self.cfg = Config()
+		self.db = Database(Path(self.directory.name) / "db.sqlite")
+		import_data(self.db, self.cfg, OVERPASS)
+		self.downloads = []
+
+		def download(_cfg, box):
+			self.downloads.append(box)
+			return OVERPASS
+
+		self.ctx = api.Context(self.db, self.cfg, download_roads=download)
+
+	def tearDown(self):
+		self.db.close()
+		self.directory.cleanup()
+
+	def box(self, lat=LAT, lon=LON, d=0.008):
+		return pb.Box(south_west=pb.LatLon(lat=lat - d, lon=lon - d), north_east=pb.LatLon(lat=lat + d, lon=lon + d))
+
+	def edit(self, lat, lon, bearing, light_id=0, way=0):
+		return api.admin_save_light(self.ctx, pb.LightEdit(id=light_id, position=pb.LatLon(lat=lat, lon=lon), approach_bearing=bearing, osm_way_id=way))
+
+	def stored(self, light_id):
+		return self.db.lights_by_ids([light_id])[0]
+
+	def test_roads(self):
+		roads = api.admin_roads(self.ctx, self.box())
+		# the footway is not a road
+		self.assertEqual(sorted(r.osm_way_id for r in roads.roads), [100, 101, 102, 103])
+		self.assertEqual(next(r for r in roads.roads if r.osm_way_id == 102).oneway, 1)
+		# the same box comes from the cache, a nearby one too (~100 m away), a farther one does not
+		api.admin_roads(self.ctx, self.box())
+		api.admin_roads(self.ctx, self.box(lat=LAT + 0.001))
+		self.assertEqual(len(self.downloads), 1)
+		api.admin_roads(self.ctx, self.box(lat=LAT + 0.006))
+		self.assertEqual(len(self.downloads), 2)
+
+	def test_create_between_two_nodes(self):
+		api.admin_roads(self.ctx, self.box())
+		# 20 m east of node 1 on way 100 (10 - 1 - 11), a few meters off the road, traffic going east
+		lon = LON + 20 / (111_320 * math.cos(math.radians(LAT)))
+		light_id = self.edit(LAT + 0.00003, lon, 85).id
+		self.assertEqual(len(self.downloads), 1)  # the roads shown to the admin are reused
+		light = self.stored(light_id)
+		self.assertLess(light.osm_node_id, 0)
+		self.assertAlmostEqual(light.lat, LAT, places=6)  # snapped on the road
+		self.assertAlmostEqual(light.approach_bearing, 90, delta=1)
+		# the approach road goes west, through node 1, up to node 10
+		self.assertEqual(light.approach_path[1:], [(LAT, LON), (LAT, round(LON - 0.0005, 6))])
+		# the other direction of the two-way road
+		other = self.stored(self.edit(LAT, lon, 250).id)
+		self.assertAlmostEqual(other.approach_bearing, 270, delta=1)
+		self.assertEqual(other.approach_path[1:], [(LAT, round(LON + 0.0005, 6))])
+		self.assertNotEqual(light.osm_node_id, other.osm_node_id)
+		# both belong to the intersection of node 1
+		self.assertEqual(light.intersection_id, self.db.lights_in_circle(LAT, LON, 1)[0].intersection_id)
+
+	def test_oneway_keeps_its_direction(self):
+		light = self.stored(self.edit(LAT + 0.01, LON + 0.0002, 270).id)
+		self.assertAlmostEqual(light.approach_bearing, 90, delta=1)
+
+	def test_far_from_roads(self):
+		with self.assertRaises(api.ApiError):
+			self.edit(LAT + 0.005, LON + 0.004, 0)
+		with self.assertRaises(api.ApiError):
+			self.edit(LAT, LON, 0, light_id=9999)
+
+	def test_move_survives_import(self):
+		light_id = self.db.lights_in_circle(LAT + 0.02, LON, 1)[0].id  # node 3, way 103
+		api.post_events(self.ctx, pb.EventBatch(events=[pb.LightEvent(light_id=light_id, date_ms=1000, type=pb.SG, user_id=USER)]))
+		self.assertEqual(self.edit(LAT + 0.02, LON + 0.0003, 90, light_id=light_id, way=103).id, light_id)
+		moved = self.stored(light_id)
+		self.assertAlmostEqual(moved.lon, LON + 0.0003, places=6)
+		self.assertEqual(self.db.count_light_events(light_id), 1)
+		count = self.db.count_lights()
+		import_data(self.db, self.cfg, OVERPASS)
+		self.assertEqual(self.db.count_lights(), count)
+		self.assertEqual(self.stored(light_id), moved)
+
+	def test_http_needs_the_key(self):
+		self.cfg.host, self.cfg.admin_key = "127.0.0.1", "k"
+		server = create_server(self.cfg, self.db, port=0)
+		threading.Thread(target=server.serve_forever, daemon=True).start()
+		try:
+			def post(path, message, key):
+				request = urllib.request.Request(
+					f"http://127.0.0.1:{server.server_address[1]}{path}", data=message.SerializeToString(), headers={"Authorization": f"Bearer {key}"}
+				)
+				try:
+					with urllib.request.urlopen(request, timeout=5) as response:
+						return response.status, pb.Ack.FromString(response.read())
+				except urllib.error.HTTPError as error:
+					with error:
+						return error.code, pb.Ack.FromString(error.read())
+
+			self.assertEqual(post("/api/admin/check", pb.HealthRequest(), "k")[0], 200)
+			status, ack = post("/api/admin/check", pb.HealthRequest(), "wrong")
+			self.assertEqual((status, ack.ok, ack.message), (403, False, "bad admin key"))
+			self.assertEqual(post("/api/admin/lights", pb.LightEdit(), "wrong")[0], 403)
+			self.cfg.admin_key = ""
+			self.assertEqual(post("/api/admin/check", pb.HealthRequest(), "")[0], 404)
+		finally:
+			server.shutdown()
+			server.server_close()
+
+
 if __name__ == "__main__":
 	unittest.main()

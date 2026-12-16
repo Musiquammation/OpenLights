@@ -18,6 +18,11 @@ description: Layout, conventions and commands of the OpenLights repository (Capa
   `light-rhythm` skill) and sends it as `Light.rhythm`; `src/client/app/model/prediction.ts`
   builds the schedule and P(red) from it, and falls back on the **basic** estimator (most
   recent durations) without an estimate or when live reports contradict it.
+- Admin mode (Settings → Admin key = the server's `ADMIN_KEY`): purple tools create a light
+  (`+` button) or move one (its sheet → Move) along a road; roads come from Overpass through
+  `/api/admin/roads`, the server snaps the light and computes its approach road
+  (`importer.place_light`). Such lights are `manual`: an OSM import never moves them; a created
+  light has a negative `osm_node_id`.
 - Event dates are the client's (`clock.now()` at the tap, the GPS fix date for AG), never
   the reception date.
 

@@ -6,10 +6,13 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import asdict, dataclass
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
 from zoneinfo import ZoneInfo
 
-from . import geo, rhythm
+from . import geo, importer, rhythm
 from .config import Config
 from .db import Database, EventRow, LightRow, now_ms
 from .generated import openlights_pb2 as pb
@@ -30,10 +33,54 @@ class ApiError(Exception):
 	"""Error reported to the client as Ack(ok=false) with HTTP 400."""
 
 
+# Largest side (meters) of the roads an admin asks for (one Overpass request)
+MAX_ROADS_SIDE_M = 2000.0
+# Roads downloaded for an admin are reused this long (seconds) to place the lights
+ROADS_CACHE_S = 1800.0
+ROADS_CACHE_SIZE = 8
+# A cached answer is reused for a new box when it covers this far (meters) around its center
+ROADS_REUSE_MARGIN_M = 400.0
+
+Box = tuple[float, float, float, float]
+
+
+class RoadsCache:
+	"""The last Overpass road answers (by box): placing a light reuses the roads the admin
+	was shown, without downloading them again."""
+
+	def __init__(self):
+		self._entries: list[tuple[float, Box, dict]] = []
+		self._lock = threading.Lock()
+
+	def put(self, box: Box, data: dict) -> None:
+		with self._lock:
+			self._entries = [e for e in self._entries if e[1] != box][-(ROADS_CACHE_SIZE - 1):] + [(time.time(), box, data)]
+
+	def get(self, box: Box) -> dict | None:
+		with self._lock:
+			for _, cached, data in reversed(self._entries):
+				if cached == box:
+					return data
+		return None
+
+	def around(self, lat: float, lon: float, margin_m: float = 0.0) -> dict | None:
+		"""The most recent answer whose box contains the point, `margin_m` meters inside."""
+		limit = time.time() - ROADS_CACHE_S
+		south, west, north, east = geo.bbox_around([(lat, lon)], margin_m)
+		with self._lock:
+			for date, (s, w, n, e), data in reversed(self._entries):
+				if date >= limit and s <= south and north <= n and w <= west and east <= e:
+					return data
+		return None
+
+
 @dataclass
 class Context:
 	db: Database
 	cfg: Config
+	roads: RoadsCache = field(default_factory=RoadsCache)
+	# (cfg, box) -> Overpass answer; replaced by the tests
+	download_roads: Callable[[Config, Box], dict] = importer.download_roads
 
 
 def check_user(user_id: str) -> None:
@@ -244,6 +291,66 @@ def health(ctx: Context, _request: pb.HealthRequest) -> pb.HealthResponse:
 	)
 
 
+# ---------------------------------------------------------------- admin (key checked by the HTTP layer)
+
+
+def admin_check(ctx: Context, _request: pb.HealthRequest) -> pb.Ack:
+	return pb.Ack(ok=True, message="admin key accepted")
+
+
+def _roads_data(ctx: Context, box: Box) -> dict:
+	data = ctx.roads.get(box)
+	if data is None:
+		try:
+			data = ctx.download_roads(ctx.cfg, box)
+		except Exception as error:
+			raise ApiError(f"roads unavailable: {error}") from error
+		ctx.roads.put(box, data)
+	return data
+
+
+def admin_roads(ctx: Context, request: pb.Box) -> pb.RoadsResponse:
+	sw, ne = request.south_west, request.north_east
+	box = geo.clamp_box(sw.lat, sw.lon, ne.lat, ne.lon, MAX_ROADS_SIDE_M)
+	box = tuple(round(v, 5) for v in box)  # type: ignore[assignment]
+	# Roads already downloaded around this place (the admin places lights near each other)
+	lat, lon = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+	data = ctx.roads.around(lat, lon, ROADS_REUSE_MARGIN_M) or _roads_data(ctx, box)
+	response = pb.RoadsResponse()
+	for way_id, points, oneway, name in importer.extract_roads(data):
+		road = response.roads.add(osm_way_id=way_id, oneway=oneway, name=name)
+		for lat, lon in points:
+			road.points.add(lat=lat, lon=lon)
+	return response
+
+
+def admin_save_light(ctx: Context, request: pb.LightEdit) -> pb.Ack:
+	"""Creates (id 0) or moves a light, snapped on the road the admin chose."""
+	if request.id and not ctx.db.light_exists(request.id):
+		raise ApiError(f"unknown light {request.id}")
+	lat, lon = request.position.lat, request.position.lon
+	if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+		raise ApiError("invalid position")
+	data = ctx.roads.around(lat, lon)
+	if data is None:
+		margin = importer.APPROACH_PATH_M + 100
+		south, west, north, east = geo.bbox_around([(lat, lon)], margin)
+		data = _roads_data(ctx, (round(south, 5), round(west, 5), round(north, 5), round(east, 5)))
+	placed = importer.place_light(data, lat, lon, request.approach_bearing, request.osm_way_id)
+	if placed is None:
+		raise ApiError(f"no road within {importer.MAX_SNAP_M:.0f} m")
+	lat, lon, bearing, path = placed
+	if request.id:
+		light_id = request.id
+		ctx.db.move_light(light_id, lat, lon, bearing, path)
+		log.warning("admin: light %d moved to %.6f,%.6f (bearing %.0f)", light_id, lat, lon, bearing)
+	else:
+		light_id = ctx.db.create_light(lat, lon, bearing, path)
+		log.warning("admin: light %d created at %.6f,%.6f (bearing %.0f)", light_id, lat, lon, bearing)
+	ctx.db.assign_intersections(ctx.cfg.intersection_cluster_m)
+	return pb.Ack(ok=True, accepted=1, id=light_id)
+
+
 # path -> (request type, handler)
 ROUTES = {
 	"/api/health": (pb.HealthRequest, health),
@@ -253,4 +360,11 @@ ROUTES = {
 	"/api/groups": (pb.SyncGroup, post_group),
 	"/api/phases": (pb.PhaseOrder, post_phases),
 	"/api/outages": (pb.Outage, post_outage),
+}
+
+# Same, for the endpoints that need the admin key ("Authorization: Bearer <ADMIN_KEY>")
+ADMIN_ROUTES = {
+	"/api/admin/check": (pb.HealthRequest, admin_check),
+	"/api/admin/roads": (pb.Box, admin_roads),
+	"/api/admin/lights": (pb.LightEdit, admin_save_light),
 }

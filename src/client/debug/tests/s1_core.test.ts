@@ -1,7 +1,9 @@
-// Section 1: options, relative clock, user id, geodesy, .env parsing.
+// Section 1: options, relative clock, user id, geodesy, .env parsing, light placement (admin).
 import { describe, expect, it } from "vitest";
 import { Clock, clock } from "@/client/app/clock";
 import { angleDiff, bearing, destination, haversine, pointAlong, polylineLength, projectOnPolyline, slicePolyline } from "@/client/app/geo";
+import { nearestRoad, placedLight, placeOnRoad, slideTo } from "@/client/app/model/placement";
+import type { Road } from "@/client/app/net/api";
 import { options, parseLatLon } from "@/client/app/options";
 import { generateUserId, getUserId, USER_ID_KEY } from "@/client/app/userId";
 // @ts-ignore -- plain JS module
@@ -83,5 +85,36 @@ describe(".env parsing", () => {
 		expect(env.SHARED).toEqual({ A: 1 });
 		expect(env.SERVER).toEqual({ B: "x" });
 		expect(env.CLIENT).toEqual({ C: true, D: "q", E: 1.5 });
+	});
+});
+
+describe("light placement (admin)", () => {
+	const o = { lat: 48.85, lon: 2.35 };
+	// west -> east, 200 m, two-way; and a oneway going north
+	const street: Road = { osmWayId: 1, points: [o, destination(o, 90, 200)], oneway: 0, name: "Street" };
+	const north: Road = { osmWayId: 2, points: [destination(o, 180, 100), destination(o, 0, 100)], oneway: 1, name: "" };
+
+	it("picks the nearest road within the distance", () => {
+		expect(nearestRoad([street, north], destination(o, 90, 50), 20)?.osmWayId).toBe(1);
+		expect(nearestRoad([street, north], destination(destination(o, 0, 40), 90, 3), 20)?.osmWayId).toBe(2);
+		expect(nearestRoad([street, north], destination(destination(o, 90, 100), 0, 60), 20)).toBeNull();
+	});
+
+	it("places the light on the road, facing the traffic closest to the bearing", () => {
+		const me = destination(destination(o, 90, 80), 0, 6);
+		const east = placedLight(placeOnRoad(street, me, 95));
+		expect(haversine(east.position, destination(o, 90, 80))).toBeLessThan(0.5);
+		expect(angleDiff(east.bearing, 90)).toBeLessThan(1);
+		expect(angleDiff(placedLight(placeOnRoad(street, me, 260)).bearing, 270)).toBeLessThan(1);
+		// a oneway keeps its direction
+		expect(angleDiff(placedLight(placeOnRoad(north, o, 180)).bearing, 0)).toBeLessThan(1);
+	});
+
+	it("slides along the road only, within its ends", () => {
+		const placement = placeOnRoad(street, o, 90);
+		const moved = placedLight(slideTo(placement, destination(destination(o, 90, 120), 0, 30)));
+		expect(haversine(moved.position, destination(o, 90, 120))).toBeLessThan(0.5);
+		const end = placedLight(slideTo(placement, destination(o, 90, 500)));
+		expect(haversine(end.position, street.points[1])).toBeLessThan(0.5);
 	});
 });

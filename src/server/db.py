@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS lights (
 	intersection_id INTEGER REFERENCES intersections(id),
 	-- JSON [[lat, lon], ...]: the approach road from the light upstream, '' when unknown
 	approach_path TEXT NOT NULL DEFAULT '',
+	-- 1: created or moved by an admin, an OSM import never changes it
+	manual INTEGER NOT NULL DEFAULT 0,
 	UNIQUE (osm_node_id, approach_key)
 );
 CREATE INDEX IF NOT EXISTS lights_position ON lights(lat, lon);
@@ -143,6 +145,8 @@ class Database:
 			columns = {row[1] for row in c.execute("PRAGMA table_info(lights)")}
 			if "approach_path" not in columns:
 				c.execute("ALTER TABLE lights ADD COLUMN approach_path TEXT NOT NULL DEFAULT ''")
+			if "manual" not in columns:
+				c.execute("ALTER TABLE lights ADD COLUMN manual INTEGER NOT NULL DEFAULT 0")
 
 	def connection(self) -> sqlite3.Connection:
 		if self.path == ":memory:":
@@ -242,7 +246,8 @@ class Database:
 		self, osm_node_id: int, lat: float, lon: float, approach_bearing: float,
 		approach_path: list[tuple[float, float]] | None = None,
 	) -> int:
-		"""Inserts a light if it does not exist yet; returns its id (stable across imports)."""
+		"""Inserts a light if it does not exist yet; returns its id (stable across imports).
+		A light an admin created or moved keeps its position."""
 		key = -1 if approach_bearing < 0 else round(approach_bearing) % 360
 		path = _encode_path(approach_path)
 		c = self.connection()
@@ -250,13 +255,34 @@ class Database:
 			"SELECT id FROM lights WHERE osm_node_id = ? AND approach_key = ?", (osm_node_id, key)
 		).fetchone()
 		if row:
-			c.execute("UPDATE lights SET lat = ?, lon = ?, approach_path = ? WHERE id = ?", (lat, lon, path, row[0]))
+			c.execute("UPDATE lights SET lat = ?, lon = ?, approach_path = ? WHERE id = ? AND manual = 0", (lat, lon, path, row[0]))
 			return row[0]
 		cursor = c.execute(
 			"INSERT INTO lights(osm_node_id, lat, lon, approach_bearing, approach_key, approach_path) VALUES (?, ?, ?, ?, ?, ?)",
 			(osm_node_id, lat, lon, approach_bearing, key, path),
 		)
 		return int(cursor.lastrowid or 0)
+
+	def create_light(self, lat: float, lon: float, approach_bearing: float, approach_path: list[tuple[float, float]]) -> int:
+		"""A light placed by an admin. It has no OSM node: its osm_node_id is negative."""
+		c = self.connection()
+		with c:
+			lowest = c.execute("SELECT MIN(osm_node_id) FROM lights").fetchone()[0]
+			node_id = min(-1, (lowest or 0) - 1)
+			cursor = c.execute(
+				"INSERT INTO lights(osm_node_id, lat, lon, approach_bearing, approach_key, approach_path, manual) VALUES (?, ?, ?, ?, ?, ?, 1)",
+				(node_id, lat, lon, approach_bearing, round(approach_bearing) % 360, _encode_path(approach_path)),
+			)
+		return int(cursor.lastrowid or 0)
+
+	def move_light(self, light_id: int, lat: float, lon: float, approach_bearing: float, approach_path: list[tuple[float, float]]) -> None:
+		"""Moves a light (admin). Its events and its identity across imports (osm_node_id,
+		approach_key) are kept; it leaves its intersection (assign_intersections gives it one)."""
+		with self.connection() as c:
+			c.execute(
+				"UPDATE lights SET lat = ?, lon = ?, approach_bearing = ?, approach_path = ?, manual = 1, intersection_id = NULL WHERE id = ?",
+				(lat, lon, approach_bearing, _encode_path(approach_path), light_id),
+			)
 
 	def lights_in_bbox(self, south: float, west: float, north: float, east: float) -> list[LightRow]:
 		rows = self.connection().execute(
