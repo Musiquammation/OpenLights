@@ -1,6 +1,7 @@
 """Section 3: database and OSM import."""
 
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -134,6 +135,45 @@ class DatabaseTest(unittest.TestCase):
 		groups = self.db.groups_of_lights([lights[0].id])
 		self.assertEqual(groups[0][0], gid)
 		self.assertEqual(sorted(groups[0][1]), sorted([lights[0].id, lights[1].id]))
+
+
+class ImportRetryTest(unittest.TestCase):
+	def setUp(self):
+		self.db = Database(":memory:")
+		self.cfg = Config()
+
+	def test_retries_while_the_database_is_empty(self):
+		calls = []
+
+		def run(db, cfg):
+			calls.append(1)
+			if len(calls) < 3:
+				raise RuntimeError("overpass busy")
+			import_data(db, cfg, OVERPASS)
+
+		self.assertTrue(importer.import_until_done(self.db, self.cfg, threading.Event(), delays=(0,), run=run))
+		self.assertEqual(len(calls), 3)
+		self.assertGreater(self.db.count_lights(), 0)
+
+	def test_keeps_the_old_lights_when_a_reimport_fails(self):
+		import_data(self.db, self.cfg, OVERPASS)
+		calls = []
+
+		def run(db, cfg):
+			calls.append(1)
+			raise RuntimeError("overpass busy")
+
+		self.assertFalse(importer.import_until_done(self.db, self.cfg, threading.Event(), delays=(0,), run=run))
+		self.assertEqual(len(calls), 1)
+
+	def test_stops(self):
+		stop = threading.Event()
+
+		def run(db, cfg):
+			stop.set()
+			raise RuntimeError("overpass busy")
+
+		self.assertFalse(importer.import_until_done(self.db, self.cfg, stop, delays=(60,), run=run))
 
 
 if __name__ == "__main__":

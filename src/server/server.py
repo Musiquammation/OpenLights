@@ -111,13 +111,17 @@ def main(argv: list[str] | None = None) -> int:
 	db = Database(cfg.db_path)
 	log.info("database %s", cfg.db_path)
 
+	stop_import = None
 	if args.force_import or importer.needs_import(db):
-		try:
-			importer.run_import(db, cfg)
-		except Exception as error:
-			log.error("OSM import failed: %s", error)
-			if db.count_lights() == 0:
-				log.error("no light in the database: the server will answer empty results")
+		if args.debug:
+			# The synthetic events need the lights: one import before seeding them
+			try:
+				importer.run_import(db, cfg)
+			except Exception as error:
+				log.error("OSM import failed: %s", error)
+		else:
+			# Retried in the background while the database has no light (busy Overpass)
+			_, stop_import = importer.start_import(db, cfg)
 
 	if args.debug:
 		from .debug.seed import seed_events
@@ -131,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
 	except KeyboardInterrupt:
 		log.info("stopping")
 	finally:
+		if stop_import is not None:
+			stop_import.set()
 		server.server_close()
 	return 0
 

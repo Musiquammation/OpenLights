@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
+from collections.abc import Callable, Sequence
 import urllib.parse
 import urllib.request
 
@@ -246,3 +248,46 @@ def run_import(db: Database, cfg: Config) -> tuple[int, int]:
 	db.set_meta("imported_area", cfg.osm_import_area or ",".join(map(str, cfg.osm_import_bbox)))
 	db.set_meta("import_version", str(IMPORT_VERSION))
 	return result
+
+
+# Waits (seconds) between the import attempts while the database has no light; the last one repeats
+RETRY_DELAYS_S = (60, 120, 300, 600, 900)
+
+
+def import_until_done(
+	db: Database,
+	cfg: Config,
+	stop: threading.Event,
+	delays: Sequence[float] = RETRY_DELAYS_S,
+	run: Callable[[Database, Config], object] = run_import,
+) -> bool:
+	"""Imports the lights; while it fails and the database has no light, tries again
+	(Overpass is often busy). An outdated import that fails keeps the lights it had.
+	Returns True once imported, False when stopped or when the old lights are kept."""
+	attempt = 0
+	try:
+		while not stop.is_set():
+			try:
+				run(db, cfg)
+				log.info("%d lights after the OSM import", db.count_lights())
+				return True
+			except Exception as error:
+				log.error("OSM import failed: %s", error)
+				if db.count_lights() > 0:
+					log.warning("keeping the %d lights of the previous import", db.count_lights())
+					return False
+			delay = delays[min(attempt, len(delays) - 1)]
+			attempt += 1
+			log.error("no light in the database: new OSM import attempt in %ds", delay)
+			stop.wait(delay)
+		return False
+	finally:
+		db.release()
+
+
+def start_import(db: Database, cfg: Config) -> tuple[threading.Thread, threading.Event]:
+	"""Runs import_until_done in the background, so the server answers during the import."""
+	stop = threading.Event()
+	thread = threading.Thread(target=import_until_done, args=(db, cfg, stop), name="osm-import", daemon=True)
+	thread.start()
+	return thread, stop
