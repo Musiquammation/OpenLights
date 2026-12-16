@@ -228,6 +228,8 @@
 			<p class="note" x-text="ui.storage"></p>
 			<div class="row-buttons"><button type="button" class="btn danger" @click="a.clearCache()">Delete light data on this device</button></div>
 			<p class="note">Lights and their events are reloaded from the server. Your downloaded map and trips are kept.</p>
+			<div class="row-buttons"><button type="button" class="btn danger" @click="a.deleteAllData()">Delete all data on this device</button></div>
+			<p class="note">Erases everything this app stored here: settings, trips, history, map, light data and reports not yet sent. The app restarts.</p>
 
 			<h3>Admin</h3>
 			<div class="field"><label>Admin key</label><input type="password" autocomplete="off" x-model="ui.admin.key" @change.stop @keydown.enter.prevent="a.verifyAdmin()" :disabled="ui.admin.verified"></div>

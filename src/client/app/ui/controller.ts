@@ -17,7 +17,7 @@ import { options, parseLatLon } from "@/client/app/options";
 import { DotsGpsProvider } from "@/client/app/providers/gps-providers";
 import type { GpsFix, GpsProvider } from "@/client/app/providers/GpsProvider";
 import type { RoutingProvider } from "@/client/app/providers/RoutingProvider";
-import { storageEstimate, type Database } from "@/client/app/storage/db";
+import { deleteAllDeviceData, storageEstimate, type Database } from "@/client/app/storage/db";
 import { saveSettings, type Settings } from "@/client/app/storage/settings";
 import { Fetcher, planFetches, planViewFetch, type FetchPlan, type ViewBounds } from "@/client/app/sync/fetcher";
 import { LightStore } from "@/client/app/sync/lightStore";
@@ -809,6 +809,22 @@ export class Controller {
 		this.map.emitView();
 	}
 
+	/** Deletes every piece of data stored on this device, after confirmation, then restarts the app. */
+	async deleteAllData(): Promise<void> {
+		const sure = window.confirm(
+			"Delete all data on this device?\n\nSettings, trips, history, downloaded map, light data and reports not yet sent will be lost. This device will get a new user id. This cannot be undone.",
+		);
+		if (!sure) return;
+		try {
+			await deleteAllDeviceData(this.deps.db);
+		} catch (error) {
+			console.error("[storage] cannot delete the device data", error);
+			this.toast("Could not delete all data");
+			return;
+		}
+		window.location.reload();
+	}
+
 	async refreshTileCount(): Promise<void> {
 		if (this.deps.db) this.ui.tiles.count = await countTiles(this.deps.db);
 	}
@@ -914,6 +930,7 @@ export function createActions(c: Controller) {
 		deleteTrip: (id: string) => c.deleteTrip(id),
 		saveSettings: () => c.saveSettings(),
 		clearCache: () => c.clearCache(),
+		deleteAllData: () => c.deleteAllData(),
 		downloadMap: () => c.downloadMap(),
 		cancelDownload: () => c.cancelDownload(),
 		clearMap: () => c.clearMap(),

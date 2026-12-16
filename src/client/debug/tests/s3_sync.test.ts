@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { destination } from "@/client/app/geo";
 import { EventType, type SyncGroup } from "@/client/app/model/types";
 import { ApiError, type Api, type LightsResult } from "@/client/app/net/api";
-import { openDatabase, clearSyncCache } from "@/client/app/storage/db";
+import { openDatabase, clearSyncCache, deleteAllDeviceData } from "@/client/app/storage/db";
 import { defaultSettings, loadSettings, sanitize, saveSettings, SETTINGS_KEY } from "@/client/app/storage/settings";
 import { Fetcher, MIN_VIEW_ZOOM, planFetches, planViewFetch } from "@/client/app/sync/fetcher";
 import { buildPartners, LightStore, mergeEvents } from "@/client/app/sync/lightStore";
@@ -203,5 +203,25 @@ describe("trips", () => {
 		expect(trip!.distanceM).toBeCloseTo(90, 0);
 		expect(trip!.points).toHaveLength(10);
 		expect((await listTrips(db))[0].id).toBe(trip!.id);
+	});
+});
+
+describe("delete all device data", () => {
+	it("empties the database and localStorage", async () => {
+		const db = await openDatabase();
+		await db.put("lights", makeLight(1, P.lat, P.lon, 90));
+		await db.put("tiles", new Blob(["x"]), "1/0/0");
+		await db.put("trips", { id: "t", startMs: T0, endMs: T0 + 1000, distanceM: 10, maxSpeed: 5, points: [] });
+		localStorage.setItem("openlights-test", "1");
+
+		await deleteAllDeviceData(db);
+
+		expect(localStorage.length).toBe(0);
+		const fresh = await openDatabase();
+		expect(fresh).not.toBe(db);
+		expect(await fresh.count("lights")).toBe(0);
+		expect(await fresh.count("tiles")).toBe(0);
+		expect(await fresh.count("trips")).toBe(0);
+		fresh.close();
 	});
 });

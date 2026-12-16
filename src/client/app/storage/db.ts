@@ -9,7 +9,7 @@
 //
 // Small preferences (settings, user id) live in localStorage.
 
-import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from "idb";
 import type { Intersection, Light, LightEvent, Outage, PhaseOrder, SyncGroup } from "@/client/app/model/types";
 
 export type OutboxItem =
@@ -98,4 +98,26 @@ export async function storageEstimate(): Promise<{ usage: number; quota: number 
 export async function clearSyncCache(db: Database): Promise<void> {
 	const tx = db.transaction(["lights", "intersections", "groups"], "readwrite");
 	await Promise.all([tx.objectStore("lights").clear(), tx.objectStore("intersections").clear(), tx.objectStore("groups").clear(), tx.done]);
+}
+
+/**
+ * Deletes everything this app stored on the device: the whole database (server copy,
+ * outbox, history, trips, map tiles), localStorage (settings, user id), sessionStorage
+ * and the Cache Storage. The page must be reloaded afterwards.
+ */
+export async function deleteAllDeviceData(db: Database | null): Promise<void> {
+	db?.close();
+	instance = null;
+	await deleteDB(DB_NAME);
+	try {
+		localStorage.clear();
+		sessionStorage.clear();
+	} catch {
+		// storage unavailable
+	}
+	try {
+		if (typeof caches !== "undefined") await Promise.all((await caches.keys()).map((key) => caches.delete(key)));
+	} catch {
+		// Cache Storage unavailable
+	}
 }
