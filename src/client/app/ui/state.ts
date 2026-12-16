@@ -88,6 +88,8 @@ export interface UiState {
 		error: string;
 		results: Array<{ label: string; detail: string; lat: number; lon: number; distance: string }>;
 	};
+	/** map bearing (degrees, rounded): the compass button shows when it is not 0 */
+	mapBearing: number;
 	recording: boolean;
 	recordDistanceKm: number;
 	settings: Settings;
@@ -127,6 +129,7 @@ export function createUiState(settings: Settings, userId: string, userIdShort: s
 		manualTargetId: null,
 		nav: { active: false, picking: false, distanceKm: null, computing: false, destinationLabel: "" },
 		search: { query: "", open: false, loading: false, error: "", results: [] },
+		mapBearing: 0,
 		recording: false,
 		recordDistanceKm: 0,
 		settings,

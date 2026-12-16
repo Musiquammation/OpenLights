@@ -85,6 +85,8 @@ export interface MapCallbacks {
 	onUserDrag(): void;
 	/** The user turned the map while it was turned to the direction of travel */
 	onUserRotate?(): void;
+	/** The map bearing changed (degrees, clockwise) */
+	onBearing?(bearing: number): void;
 	/** The user zoomed while the zoom followed the speed */
 	onUserZoom?(): void;
 	/** Pixels at the bottom of the map hidden by the interface */
@@ -158,8 +160,6 @@ export class MapView {
 		this.byCode(() => this.map.setView([center.lat, center.lon], 17));
 		createOfflineTileLayer(db, tileTemplate, attribution).addTo(this.map);
 		L.control.zoom({ position: "topleft" }).addTo(this.map);
-		// Compass: shown while the map is turned, a tap puts the north up
-		L.control.rotate({ position: "topleft", closeOnZeroBearing: true, visualizePitch: false }).addTo(this.map);
 		this.roadsLayer.addTo(this.map);
 		this.lightsLayer.addTo(this.map);
 		this.accuracy = L.circle([center.lat, center.lon], { radius: 10, weight: 0, fillOpacity: 0.12, interactive: false }).addTo(this.map);
@@ -178,6 +178,7 @@ export class MapView {
 		});
 		this.map.on("rotate", () => {
 			this.updateArrow();
+			callbacks.onBearing?.(this.map.getBearing());
 			if (this.auto || !this.follow.position || !this.follow.headingUp || this.rotatePaused) return;
 			this.rotatePaused = true;
 			callbacks.onUserRotate?.();
@@ -264,6 +265,16 @@ export class MapView {
 		this.byCode(() => this.map.setView(this.cameraCenter(zoom), zoom, { animate: false }));
 		if (!this.follow.headingUp) this.targetBearing = 0;
 		this.animate();
+	}
+
+	/** Puts the north up. While following, the map stops turning with the heading (until center()). */
+	northUp(): void {
+		if (this.follow.position && this.follow.headingUp && !this.rotatePaused) {
+			this.rotatePaused = true;
+			this.callbacks.onUserRotate?.();
+		}
+		this.targetBearing = 0;
+		this.map.setBearing(0, { animate: true, duration: 0.45 });
 	}
 
 	private arrowElement(): HTMLElement | null {

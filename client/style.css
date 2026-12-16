@@ -233,6 +233,18 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 	box-shadow: var(--shadow);
 }
 .square.on { color: var(--blue); }
+.square.compass {
+	transition: opacity 0.3s ease, transform 0.3s ease, visibility 0s linear 0s;
+}
+/* Hidden when the north is up: fades and shrinks, then stops taking taps */
+.square.compass.hidden {
+	opacity: 0;
+	transform: scale(0.6);
+	visibility: hidden;
+	pointer-events: none;
+	transition: opacity 0.4s ease 0.15s, transform 0.4s ease 0.15s, visibility 0s linear 0.55s;
+}
+.square.compass .ico { width: 26px; height: 26px; }
 .square.rec { color: var(--red); }
 .square.rec.on { background: var(--red); color: white; }
 .square.admin { background: var(--admin); color: white; }

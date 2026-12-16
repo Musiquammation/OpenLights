@@ -117,6 +117,11 @@ export class Controller {
 				return dash && dash.height ? Math.max(0, mapElement.getBoundingClientRect().bottom - dash.top) : 0;
 			},
 			onUserRotate: () => this.toast("Map no longer turns with you (tap ◎ to recenter)"),
+			onBearing: (bearing) => {
+				// 0 within half a degree: the compass hides once the map is north up
+				const b = Math.round((((bearing % 360) + 540) % 360) - 180);
+				if (b !== this.ui.mapBearing) this.ui.mapBearing = b;
+			},
 			onUserZoom: () => this.toast("Zoom no longer follows your speed (tap ◎ to recenter)"),
 			onViewChange: (bounds, zoom) => this.onViewChange(bounds, zoom),
 		});
@@ -864,6 +869,10 @@ export class Controller {
 		this.toast("Downloaded map deleted", "ok");
 	}
 
+	northUp(): void {
+		this.map.northUp();
+	}
+
 	recenter(): void {
 		this.settings.followPosition = true;
 		this.map.showTrip(null);
@@ -935,6 +944,7 @@ export function createActions(c: Controller) {
 		cancelDownload: () => c.cancelDownload(),
 		clearMap: () => c.clearMap(),
 		recenter: () => c.recenter(),
+		northUp: () => c.northUp(),
 		openDots: () => c.openDots(),
 		verifyAdmin: () => c.verifyAdmin(),
 		forgetAdmin: () => c.forgetAdmin(),

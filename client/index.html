@@ -18,6 +18,7 @@
 			<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
 			<symbol id="i-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
 			<symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></symbol>
+			<symbol id="i-compass" viewBox="0 0 24 24"><path d="M12 3 15.5 12h-7Z" style="fill: var(--red); stroke: var(--red)"/><path d="M12 21 8.5 12h7Z"/></symbol>
 			<symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/></symbol>
 			<symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-6.5-6.2-6.5-11a6.5 6.5 0 0 1 13 0c0 4.8-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/></symbol>
 			<symbol id="i-map" viewBox="0 0 24 24"><path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2Z"/><path d="M9 4v14M15 6v14"/></symbol>
@@ -90,6 +91,7 @@
 
 	<!-- ============================================================ map buttons -->
 	<div class="side">
+		<button class="square compass" :class="{ hidden: ui.mapBearing === 0 }" :aria-hidden="ui.mapBearing === 0" @click="a.northUp()" title="Put the north up"><svg class="ico" :style="'transform: rotate(' + ui.mapBearing + 'deg)'"><use href="#i-compass"/></svg></button>
 		<button class="square" @click="a.recenter()" :class="{ on: ui.settings.followPosition }" title="Follow my position"><svg class="ico"><use href="#i-locate"/></svg></button>
 		<button class="square rec" @click="a.toggleRecording()" :class="{ on: ui.recording }" title="Record the trip"><svg class="ico"><use href="#i-rec"/></svg></button>
 		<button class="square admin" x-show="ui.admin.verified && !ui.edit.active" @click="a.createLight()" title="Create a light (admin)"><svg class="ico"><use href="#i-plus"/></svg></button>
