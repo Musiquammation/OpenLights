@@ -43,7 +43,10 @@ in `src/client/app/options.ts`.
 make cannot take `-flag` after a target: use `--` or drop the dash.
 - `make client -- -debug` / `make client debug` – vite dev server, reloads on change
 - `make server -- -debug` – server with verbose logs and seeded events around `GPS_DOTS_STARTPOS`
-  (`import` re-imports OSM: the city `OSM_IMPORT_AREA`, or `OSM_IMPORT_BBOX` when it is empty)
+  (`import` re-imports OSM: the city `OSM_IMPORT_AREA`, or `OSM_IMPORT_BBOX` when it is empty;
+  the server never imports by itself)
+- `make prod [-- -nodb]` – deploys `main` to the `prod` branch (Northflank) and carries the
+  production database over the redeploy; `make admin -- check|version|download|upload <file>`
 - `make checklang` – tsc + python compile + proto codegen
 - `make check`, `make check -- -last`, `make check section 3`
 - `make android build` – APK in `android/app/build/outputs/apk/debug/`

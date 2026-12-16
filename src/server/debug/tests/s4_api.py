@@ -209,5 +209,80 @@ class HttpTest(unittest.TestCase):
 		error.exception.close()
 
 
+class AdminTest(unittest.TestCase):
+	"""/api/version and the admin endpoints (download / overwrite of the database)."""
+
+	KEY = "test-admin-key"
+
+	def setUp(self):
+		self.directory = tempfile.TemporaryDirectory()
+		self.cfg = Config(host="127.0.0.1", admin_key=self.KEY)
+		self.db = Database(Path(self.directory.name) / "db.sqlite")
+		import_data(self.db, self.cfg, OVERPASS)
+		self.server = create_server(self.cfg, self.db, port=0)
+		threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+	def tearDown(self):
+		self.server.shutdown()
+		self.server.server_close()
+		self.db.close()
+		self.directory.cleanup()
+
+	def call(self, method, path, data=None, key=KEY):
+		headers = {"Authorization": f"Bearer {key}"} if key else {}
+		request = urllib.request.Request(
+			f"http://127.0.0.1:{self.server.server_address[1]}{path}", data=data, method=method, headers=headers
+		)
+		try:
+			with urllib.request.urlopen(request, timeout=5) as response:
+				return response.status, response.read()
+		except urllib.error.HTTPError as error:
+			with error:
+				return error.code, error.read()
+
+	def test_version_is_public(self):
+		from server.version import VERSION_CODE
+
+		self.assertEqual(self.call("GET", "/api/version", key=None), (200, f"{VERSION_CODE}\n".encode()))
+
+	def test_key_is_required(self):
+		self.assertEqual(self.call("GET", "/admin/db", key=None)[0], 403)
+		self.assertEqual(self.call("GET", "/admin/db", key="wrong")[0], 403)
+		self.assertEqual(self.call("PUT", "/admin/db", data=b"x", key="wrong")[0], 403)
+		self.assertEqual(self.call("GET", "/admin/check")[0], 200)
+
+	def test_disabled_without_key(self):
+		self.cfg.admin_key = ""
+		self.assertEqual(self.call("GET", "/admin/db", key="")[0], 404)
+		self.assertEqual(self.call("GET", "/admin/db")[0], 404)
+
+	def test_download_then_overwrite(self):
+		event = pb.LightEvent(light_id=1, date_ms=1000, type=pb.SG, user_id=USER)
+		api.post_events(api.Context(self.db, self.cfg), pb.EventBatch(events=[event]))
+		status, saved = self.call("GET", "/admin/db")
+		self.assertEqual(status, 200)
+		self.assertTrue(saved.startswith(b"SQLite format 3\0"))
+		# The production loses its data (new deployment), then gets the saved database back
+		with self.db.connection() as c:
+			c.execute("DELETE FROM events")
+			c.execute("DELETE FROM lights")
+		self.assertEqual((self.db.count_lights(), self.db.count_events()), (0, 0))
+		status, body = self.call("PUT", "/admin/db", data=saved)
+		self.assertEqual(status, 200, body)
+		self.assertEqual((self.db.count_lights(), self.db.count_events()), (7, 1))
+
+	def test_overwrite_refuses_other_files(self):
+		self.assertEqual(self.call("PUT", "/admin/db", data=b"not a database" * 100)[0], 400)
+		import sqlite3
+
+		other = sqlite3.connect(":memory:")
+		other.execute("CREATE TABLE something (x)")
+		status, body = self.call("PUT", "/admin/db", data=other.serialize())
+		other.close()
+		self.assertEqual(status, 400)
+		self.assertIn(b"not an OpenLights database", body)
+		self.assertEqual(self.db.count_lights(), 7)
+
+
 if __name__ == "__main__":
 	unittest.main()

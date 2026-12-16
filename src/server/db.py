@@ -134,6 +134,9 @@ class Database:
 		self._memory_connection: sqlite3.Connection | None = None
 		self._connections: list[sqlite3.Connection] = []
 		self._lock = threading.Lock()
+		self._migrate()
+
+	def _migrate(self) -> None:
 		with self.connection() as c:
 			c.executescript(SCHEMA)
 			# Databases created before the approach paths
@@ -178,6 +181,44 @@ class Database:
 			self._memory_connection.close()
 			self._memory_connection = None
 		self._local = threading.local()
+
+	# ------------------------------------------------------------ whole database (admin)
+
+	def export_bytes(self) -> bytes:
+		"""A consistent copy of the whole database, as the bytes of a .sqlite file."""
+		memory = sqlite3.connect(":memory:")
+		try:
+			self.connection().backup(memory)
+			return memory.serialize()
+		finally:
+			memory.close()
+
+	def restore_bytes(self, data: bytes) -> None:
+		"""Replaces the whole content of the database by the .sqlite file `data`, in one
+		transaction (the requests running meanwhile see either the old or the new content).
+		Raises ValueError, without any change, when `data` is not an OpenLights database."""
+		if not data.startswith(b"SQLite format 3\0") or len(data) < 100:
+			raise ValueError("not a SQLite database")
+		# A WAL database (header bytes 18-19 = 2) cannot be opened in memory: rollback mode (1)
+		data = data[:18] + b"\x01\x01" + data[20:]
+		source = sqlite3.connect(":memory:")
+		try:
+			try:
+				source.deserialize(data)
+				check = source.execute("PRAGMA integrity_check").fetchone()[0]
+				tables = {row[0] for row in source.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+			except sqlite3.DatabaseError as error:
+				raise ValueError(f"not a SQLite database: {error}") from error
+			if check != "ok":
+				raise ValueError(f"corrupted database: {check}")
+			missing = {"meta", "lights", "events"} - tables
+			if missing:
+				raise ValueError(f"not an OpenLights database (no table {', '.join(sorted(missing))})")
+			source.backup(self.connection())
+		finally:
+			source.close()
+		# A database saved by an older server gets the newer columns
+		self._migrate()
 
 	# ------------------------------------------------------------ meta
 

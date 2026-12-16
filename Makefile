@@ -11,6 +11,10 @@
 #   make android build
 #   make gh-pages                builds the browser version (.env.prod) and pushes it
 #                                to the gh-pages branch (GitHub Pages)
+#   make prod                    deploys main on Northflank (branch prod) and keeps the
+#                                production database (scripts/prod.sh); make prod -- -nodb
+#   make admin -- download       admin commands of the production server (scripts/admin.py):
+#                                check | version | download [file] | upload <file>
 #   make test                    the draft experiment (draft/test.py), in its own
 #                                venv draft/.venv (matplotlib, rich), created if missing
 
@@ -19,7 +23,7 @@ export PYTHONDONTWRITEBYTECODE := 1
 
 ARGS := $(filter-out $(firstword $(MAKECMDGOALS)),$(MAKECMDGOALS))
 
-.PHONY: client server checklang check android gh-pages test install
+.PHONY: client server checklang check android gh-pages prod admin test install
 
 client:
 	@bash scripts/client.sh $(ARGS)
@@ -38,6 +42,12 @@ android:
 
 gh-pages:
 	@bash scripts/gh-pages.sh $(ARGS)
+
+prod:
+	@bash scripts/prod.sh $(ARGS)
+
+admin:
+	@python3 -I scripts/admin.py $(ARGS)
 
 install:
 	@npm install

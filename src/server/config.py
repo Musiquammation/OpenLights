@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,6 +60,9 @@ class Config:
 	time_zone: str = "Europe/Paris"
 	rhythm_refresh_s: float = 60.0
 	rhythm_history_days: float = 60.0
+	# Key of the admin endpoints (/admin/...): empty disables them. The environment variable
+	# ADMIN_KEY (a Northflank secret in production) has precedence over the .env file
+	admin_key: str = ""
 	# CLIENT values the server may need in debug mode (seeding around the start position)
 	dots_start: tuple[float, float] | None = None
 	raw: dict = field(default_factory=dict)
@@ -98,6 +102,7 @@ def load_config(env_path: str | Path | None = None) -> Config:
 	cfg.time_zone = str(server.get("TIME_ZONE", cfg.time_zone))
 	cfg.rhythm_refresh_s = float(server.get("RHYTHM_REFRESH_S", cfg.rhythm_refresh_s))
 	cfg.rhythm_history_days = float(server.get("RHYTHM_HISTORY_DAYS", cfg.rhythm_history_days))
+	cfg.admin_key = str(os.environ.get("ADMIN_KEY") or server.get("ADMIN_KEY", "")).strip()
 	if "GPS_DOTS_STARTPOS" in client:
 		cfg.dots_start = _floats(client["GPS_DOTS_STARTPOS"], 2)  # type: ignore[assignment]
 	return cfg

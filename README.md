@@ -13,11 +13,20 @@ Client: Capacitor + TypeScript + Alpine.js + Leaflet. Server: Python + SQLite. P
 
 	cp .env.example .env          # and .env.prod for Android builds
 	make install
-	make server -- -debug         # imports the lights of OSM_IMPORT_AREA (Maisons-Alfort) on first start
+	make server import            # imports the lights of OSM_IMPORT_AREA (Maisons-Alfort), never automatic
+	make server -- -debug
 	make client -- -debug         # http://localhost:5173 (+ GPS simulator tab)
 
-Production: the server runs from the `Dockerfile` (Northflank); `make gh-pages` builds the
-browser version with `.env.prod` and publishes it on the `gh-pages` branch (GitHub Pages).
+Production: the server runs from the `Dockerfile` (Northflank, which builds the `prod` branch:
+pushing `main` deploys nothing). Every deployment restarts with an empty database, so deploy with
+`make prod`: it downloads the production database, pushes `main` to `prod`, waits until
+`GET /api/version` answers the new `VERSION_CODE` (`src/server/version.py`, checked every 5 s),
+then overwrites the new database with the saved one (`make prod -- -nodb` skips the database).
+The admin endpoints need `ADMIN_KEY`: in the SERVER section of `.env` on your machine, and as a
+secret environment variable on Northflank. `make admin -- check | version | download [file] |
+upload <file>` runs them by hand (backups land in `dist/data/backups/`).
+`make gh-pages` builds the browser version with `.env.prod` and publishes it on the `gh-pages`
+branch (GitHub Pages).
 
 Other targets: `make checklang`, `make check [-- -last | -section N]`, `make android build`.
 See `skills/openlights-dev/SKILL.md` for the layout and conventions.

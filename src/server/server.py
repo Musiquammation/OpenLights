@@ -6,6 +6,7 @@ Run from src/:  python -m server.server [--env ../.env] [--debug] [--import]
 from __future__ import annotations
 
 import argparse
+import hmac
 import logging
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,10 +16,14 @@ from google.protobuf.message import DecodeError
 from . import api, importer
 from .config import Config, load_config
 from .db import Database
+from .version import VERSION_CODE
 
 log = logging.getLogger("openlights")
 CONTENT_TYPE = "application/x-protobuf"
 MAX_BODY = 2 * 1024 * 1024
+# Largest database accepted by PUT /admin/db
+MAX_ADMIN_BODY = 1024 * 1024 * 1024
+SQLITE_TYPE = "application/vnd.sqlite3"
 
 
 def make_handler(ctx: api.Context):
@@ -47,13 +52,58 @@ def make_handler(ctx: api.Context):
 			self.send_header("Content-Length", "0")
 			self.end_headers()
 
+		def _text(self, status: int, text: str) -> None:
+			self._send(status, (text + "\n").encode(), "text/plain; charset=utf-8")
+
+		def _is_admin(self) -> bool:
+			"""Admin endpoints need "Authorization: Bearer <ADMIN_KEY>"; sends the error otherwise."""
+			if not ctx.cfg.admin_key:
+				self._text(404, "admin endpoints disabled (no ADMIN_KEY)")
+				return False
+			given = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+			if not hmac.compare_digest(given.encode(), ctx.cfg.admin_key.encode()):
+				log.warning("admin %s %s refused (bad key) from %s", self.command, self.path, self.address_string())
+				self._text(403, "bad admin key")
+				return False
+			return True
+
 		def do_GET(self):  # noqa: N802
 			if self.path == "/":
 				stats = api.health(ctx, None)
-				text = f"OpenLights server {stats.version}: {stats.lights} lights, {stats.events} events\n"
-				self._send(200, text.encode(), "text/plain; charset=utf-8")
+				text = f"OpenLights server {stats.version} (code {VERSION_CODE}): {stats.lights} lights, {stats.events} events"
+				self._text(200, text)
+			elif self.path == "/api/version":
+				self._text(200, str(VERSION_CODE))
+			elif self.path == "/admin/check":
+				if self._is_admin():
+					self._text(200, f"ok {VERSION_CODE} {ctx.db.count_lights()} {ctx.db.count_events()}")
+			elif self.path == "/admin/db":
+				if self._is_admin():
+					data = ctx.db.export_bytes()
+					log.info("admin: database downloaded (%d bytes)", len(data))
+					self._send(200, data, SQLITE_TYPE)
 			else:
 				self._send(404, b"not found\n", "text/plain")
+
+		def do_PUT(self):  # noqa: N802
+			if self.path != "/admin/db":
+				self._text(404, "not found")
+				return
+			if not self._is_admin():
+				return
+			length = int(self.headers.get("Content-Length") or 0)
+			if length <= 0 or length > MAX_ADMIN_BODY:
+				self._text(413 if length > 0 else 400, f"database size {length} out of range")
+				return
+			try:
+				ctx.db.restore_bytes(self.rfile.read(length))
+			except ValueError as error:
+				log.info("admin: database refused: %s", error)
+				self._text(400, str(error))
+				return
+			lights, events = ctx.db.count_lights(), ctx.db.count_events()
+			log.warning("admin: database overwritten (%d bytes): %d lights, %d events", length, lights, events)
+			self._text(200, f"ok {lights} lights, {events} events")
 
 		def handle_one_request(self):
 			try:
@@ -111,8 +161,15 @@ def main(argv: list[str] | None = None) -> int:
 	db = Database(cfg.db_path)
 	log.info("database %s", cfg.db_path)
 
+	# The lights are only imported on demand (--import, `make server import`): a server
+	# never downloads OSM by itself, the production database is restored by `make prod`
 	stop_import = None
-	if args.force_import or importer.needs_import(db):
+	if not args.force_import and importer.needs_import(db):
+		if db.count_lights() == 0:
+			log.warning("no light in the database: run `make server import` (or `make admin upload <file>`)")
+		else:
+			log.warning("the lights come from an older importer: `make server import` refreshes them")
+	if args.force_import:
 		if args.debug:
 			# The synthetic events need the lights: one import before seeding them
 			try:
