@@ -50,7 +50,7 @@ make cannot take `-flag` after a target: use `--` or drop the dash.
 - `make server -- -debug` – server with verbose logs and seeded events around `GPS_DOTS_STARTPOS`
   (`import` re-imports OSM: the city `OSM_IMPORT_AREA`, or `OSM_IMPORT_BBOX` when it is empty;
   the server never imports by itself)
-- `make prod [-- -nodb]` – deploys `main` to the `prod` branch (Northflank) and carries the
+- `make prod [-- -nodb]` – deploys `master` to the `prod` branch (Northflank) and carries the
   production database over the redeploy; `make admin -- status|version|download|upload <file>`
 - `make checklang` – tsc + python compile + proto codegen
 - `make check`, `make check -- -last`, `make check section 3`

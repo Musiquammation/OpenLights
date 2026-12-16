@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# make prod [-nodb] : deploys main to the production server (Northflank follows the `prod` branch).
+# make prod [-nodb] : deploys master to the production server (Northflank follows the `prod` branch).
 #   1. downloads the production database (kept in dist/data/backups/)
-#   2. increments VERSION_CODE (src/server/version.py), commits "Release N" on main,
-#      pushes main and fast-forwards `prod` to it
+#   2. increments VERSION_CODE (src/server/version.py), commits "Release N" on master,
+#      pushes master and fast-forwards `prod` to it
 #   3. asks GET /api/version every 5 s until the new server answers N
 #   4. overwrites the database of the new server with the one of step 1
 #   -nodb : skips steps 1 and 4 (first deployment, the running server has no admin endpoint)
@@ -26,13 +26,13 @@ die() { echo "[prod] $*" >&2; exit 1; }
 version_file=src/server/version.py
 timeout_s=${PROD_TIMEOUT_S:-1200}
 
-[[ "$(git branch --show-current)" == main ]] || die "run it from the main branch"
+[[ "$(git branch --show-current)" == master ]] || die "run it from the master branch"
 [[ -z "$(git status --porcelain)" ]] || die "commit or stash your changes first"
 git fetch -q origin
 if git rev-parse -q --verify origin/prod >/dev/null; then
-	git merge-base --is-ancestor origin/prod HEAD || die "origin/prod has commits that main does not have"
+	git merge-base --is-ancestor origin/prod HEAD || die "origin/prod has commits that master does not have"
 fi
-git merge-base --is-ancestor origin/main HEAD || die "origin/main has commits that main does not have (pull first)"
+git merge-base --is-ancestor origin/master HEAD || die "origin/master has commits that master does not have (pull first)"
 
 local_code=$(sed -nE 's/^VERSION_CODE = ([0-9]+)$/\1/p' "$version_file")
 [[ -n "$local_code" ]] || die "no VERSION_CODE in $version_file"
@@ -51,8 +51,8 @@ fi
 
 sed -i -E "s/^VERSION_CODE = [0-9]+$/VERSION_CODE = $next/" "$version_file"
 git commit -q -m "Release $next" -- "$version_file"
-git push -q origin main
-git push -q origin main:prod
+git push -q origin master
+git push -q origin master:prod
 echo "[prod] pushed $(git rev-parse --short HEAD) to prod, waiting for version $next (every 5 s, at most ${timeout_s} s)"
 
 start=$SECONDS

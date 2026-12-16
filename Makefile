@@ -11,7 +11,7 @@
 #   make android build
 #   make gh-pages                builds the browser version (.env.prod) and pushes it
 #                                to the gh-pages branch (GitHub Pages)
-#   make prod                    deploys main on Northflank (branch prod) and keeps the
+#   make prod                    deploys master on Northflank (branch prod) and keeps the
 #                                production database (scripts/prod.sh); make prod -- -nodb
 #   make admin -- download       admin commands of the production server (scripts/admin.py):
 #                                status | version | download [file] | upload <file>

@@ -18,8 +18,8 @@ Client: Capacitor + TypeScript + Alpine.js + Leaflet. Server: Python + SQLite. P
 	make client -- -debug         # http://localhost:5173 (+ GPS simulator tab)
 
 Production: the server runs from the `Dockerfile` (Northflank, which builds the `prod` branch:
-pushing `main` deploys nothing). Every deployment restarts with an empty database, so deploy with
-`make prod`: it downloads the production database, pushes `main` to `prod`, waits until
+pushing `master` deploys nothing). Every deployment restarts with an empty database, so deploy with
+`make prod`: it downloads the production database, pushes `master` to `prod`, waits until
 `GET /api/version` answers the new `VERSION_CODE` (`src/server/version.py`, checked every 5 s),
 then overwrites the new database with the saved one (`make prod -- -nodb` skips the database).
 The admin endpoints need `ADMIN_KEY`: in the SERVER section of `.env` on your machine, and as a
