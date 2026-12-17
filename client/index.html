@@ -38,6 +38,7 @@
 
 	<!-- ============================================================ search -->
 	<header class="top">
+		<!-- The results ignore clicks in the bar: the press focuses the input and shows them, the release must not hide them -->
 		<div class="search" :class="{ focused: ui.search.open }">
 			<svg class="ico"><use href="#i-search"/></svg>
 			<input type="search" placeholder="Where to?" autocomplete="off" enterkeyhint="go"
@@ -51,7 +52,7 @@
 			<button class="plain" @click="a.open(ui.panel === 'menu' ? null : 'menu')" aria-label="menu"><svg class="ico"><use href="#i-menu"/></svg></button>
 		</div>
 
-		<div class="results" x-show="ui.search.open" @click.outside="ui.search.open = false">
+		<div class="results" x-show="ui.search.open" @click.outside="if (!$event.target.closest('.search')) ui.search.open = false">
 			<div class="modes" role="radiogroup" aria-label="Travel mode">
 				<button role="radio" :aria-checked="ui.settings.travelMode === 'car'" :class="{ on: ui.settings.travelMode === 'car' }" @click="a.setTravelMode('car')"><svg class="ico"><use href="#i-car"/></svg>Car</button>
 				<button role="radio" :aria-checked="ui.settings.travelMode === 'bike'" :class="{ on: ui.settings.travelMode === 'bike' }" @click="a.setTravelMode('bike')"><svg class="ico"><use href="#i-bike"/></svg>Bike</button>
