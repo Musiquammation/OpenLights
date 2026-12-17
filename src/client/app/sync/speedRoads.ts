@@ -1,5 +1,6 @@
 // Roads with their speed limits, fetched from the server by grid cells (~1 km) around
-// the driver and ahead of them, kept on the device so the limit shows offline.
+// the driver and ahead of them, kept on the device so the limit shows offline. The admin
+// places the lights on these same roads (the cells around the light).
 
 import { destination, type LatLon } from "@/client/app/geo";
 import type { SpeedRoad } from "@/client/app/model/speedLimit";
@@ -45,6 +46,17 @@ export function cellBox(key: string): Box {
 	return { southWest: { lat: i * CELL_LAT, lon: j * CELL_LON }, northEast: { lat: (i + 1) * CELL_LAT, lon: (j + 1) * CELL_LON } };
 }
 
+/** The cells within `radiusM` meters of p (a square around it). */
+export function cellsWithin(p: LatLon, radiusM: number): string[] {
+	const sw = destination(destination(p, 180, radiusM), 270, radiusM);
+	const ne = destination(destination(p, 0, radiusM), 90, radiusM);
+	const [i0, j0] = cellKey(sw).split(":").map(Number);
+	const [i1, j1] = cellKey(ne).split(":").map(Number);
+	const keys: string[] = [];
+	for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) keys.push(`${i}:${j}`);
+	return keys;
+}
+
 /** The cells the driver needs: around them, and ahead when the heading is known. */
 export function cellsAround(p: LatLon, heading: number | null): string[] {
 	const keys = new Set<string>([cellKey(p)]);
@@ -55,10 +67,13 @@ export function cellsAround(p: LatLon, heading: number | null): string[] {
 
 export class SpeedRoadStore {
 	private roads = new Map<number, IndexedRoad>();
+	/** the roads each cell brought: a road no cell has any more is forgotten */
+	private cellRoads = new Map<string, Set<number>>();
 	/** fetch date of each cell, and whether it had no road */
 	private cells = new Map<string, { fetchedAt: number; empty: boolean }>();
 	private failed = new Map<string, number>();
-	private pending = new Set<string>();
+	/** cells being fetched: a second caller waits for the same answer */
+	private pending = new Map<string, Promise<boolean>>();
 
 	constructor(
 		private readonly fetchCell: ((box: Box) => Promise<SpeedRoad[]>) | null,
@@ -74,13 +89,18 @@ export class SpeedRoadStore {
 	async loadCache(): Promise<number> {
 		if (!this.db) return 0;
 		const cells = await this.db.getAll("speedCells");
-		for (const cell of cells) this.add(cell);
+		for (const cell of cells) {
+			// Kept by a version without the road names: fetched again (the admin shows them)
+			const old = cell.roads.some((road) => road.name === undefined);
+			this.add(old ? { ...cell, fetchedAt: 0, roads: cell.roads.map((road) => ({ ...road, name: road.name ?? "" })) } : cell);
+		}
 		return cells.length;
 	}
 
 	/** Forgets every road (memory and device). */
 	async clear(): Promise<void> {
 		this.roads.clear();
+		this.cellRoads.clear();
 		this.cells.clear();
 		this.failed.clear();
 		if (this.db) await this.db.clear("speedCells");
@@ -88,6 +108,14 @@ export class SpeedRoadStore {
 
 	private add(cell: SpeedCell): void {
 		this.cells.set(cell.key, { fetchedAt: cell.fetchedAt, empty: cell.roads.length === 0 });
+		const ids = new Set(cell.roads.map((road) => road.osmWayId));
+		const before = this.cellRoads.get(cell.key);
+		this.cellRoads.set(cell.key, ids);
+		for (const id of before ?? []) {
+			if (ids.has(id)) continue;
+			if (![...this.cellRoads.values()].some((other) => other.has(id))) this.roads.delete(id); // gone from OpenStreetMap
+		}
+		// The server sends every road crossing the cell: the newest version of a road wins
 		for (const road of cell.roads) {
 			const lats = road.points.map((p) => p.lat);
 			const lons = road.points.map((p) => p.lon);
@@ -97,18 +125,48 @@ export class SpeedRoadStore {
 
 	/** Fetches the missing (or old) cells the driver needs; resolves when they are in. */
 	async ensure(p: LatLon, heading: number | null, now: number): Promise<void> {
-		if (!this.fetchCell) return;
-		const keys = cellsAround(p, heading).filter((key) => {
-			if (this.pending.has(key)) return false;
-			if (now - (this.failed.get(key) ?? -Infinity) < RETRY_MS) return false;
-			const cell = this.cells.get(key);
-			return cell === undefined || now - cell.fetchedAt > (cell.empty ? EMPTY_REFRESH_MS : REFRESH_MS);
-		});
-		await Promise.all(keys.map((key) => this.load(key, now)));
+		await this.ensureCells(cellsAround(p, heading), now);
 	}
 
-	private async load(key: string, now: number): Promise<void> {
-		this.pending.add(key);
+	/**
+	 * Fetches the missing (or old) cells within `radiusM` of p (the roads an admin places a
+	 * light on). Resolves to the cells still missing: never fetched, and the server failed.
+	 * `fetching` (optional) is told at once how many cells must be fetched (the "loading" step).
+	 */
+	async ensureArea(p: LatLon, radiusM: number, now: number, fetching?: (count: number) => void): Promise<string[]> {
+		const keys = cellsWithin(p, radiusM);
+		fetching?.(keys.filter((key) => !this.cells.has(key)).length);
+		// An admin asks again at once: no wait for the retry delay of the driver
+		for (const key of keys) this.failed.delete(key);
+		await this.ensureCells(keys, now);
+		return keys.filter((key) => !this.cells.has(key));
+	}
+
+	/** Whether every cell within `radiusM` of p is on the device. */
+	hasArea(p: LatLon, radiusM: number): boolean {
+		return cellsWithin(p, radiusM).every((key) => this.cells.has(key));
+	}
+
+	private async ensureCells(keys: string[], now: number): Promise<void> {
+		if (!this.fetchCell) return;
+		const waits = keys.map((key) => {
+			const pending = this.pending.get(key);
+			if (pending) return pending;
+			if (now - (this.failed.get(key) ?? -Infinity) < RETRY_MS) return null;
+			const cell = this.cells.get(key);
+			const due = cell === undefined || now - cell.fetchedAt > (cell.empty ? EMPTY_REFRESH_MS : REFRESH_MS);
+			return due ? this.load(key, now) : null;
+		});
+		await Promise.all(waits);
+	}
+
+	private load(key: string, now: number): Promise<boolean> {
+		const promise = this.fetchAndStore(key, now).finally(() => this.pending.delete(key));
+		this.pending.set(key, promise);
+		return promise;
+	}
+
+	private async fetchAndStore(key: string, now: number): Promise<boolean> {
 		try {
 			const { southWest: sw, northEast: ne } = cellBox(key);
 			const box = { southWest: { lat: sw.lat - CELL_PAD, lon: sw.lon - CELL_PAD }, northEast: { lat: ne.lat + CELL_PAD, lon: ne.lon + CELL_PAD } };
@@ -116,11 +174,11 @@ export class SpeedRoadStore {
 			const cell = { key, fetchedAt: now, roads };
 			this.add(cell);
 			this.failed.delete(key);
-			if (this.db && this.cacheEnabled) await this.db.put("speedCells", cell);
+			if (this.db && this.cacheEnabled) await this.db.put("speedCells", cell).catch(() => undefined);
+			return true;
 		} catch {
 			this.failed.set(key, now); // offline: the cached roads (if any) stay
-		} finally {
-			this.pending.delete(key);
+			return false;
 		}
 	}
 

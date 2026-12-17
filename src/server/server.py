@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from google.protobuf.message import DecodeError
 
-from . import api, importer
+from . import api, importer, roads
 from .config import Config, load_config
 from .db import Database
 from .version import VERSION_CODE
@@ -153,6 +153,7 @@ def create_server(cfg: Config, db: Database, port: int | None = None) -> Threadi
 	ctx = api.Context(db=db, cfg=cfg)
 	server = ThreadingHTTPServer((cfg.host, cfg.port if port is None else port), make_handler(ctx))
 	server.daemon_threads = True
+	server.ctx = ctx  # type: ignore[attr-defined]
 	return server
 
 
@@ -197,12 +198,17 @@ def main(argv: list[str] | None = None) -> int:
 		seed_events(db, cfg)
 
 	server = create_server(cfg, db)
+	# The road cells older than a week are downloaded again: changes are logged, the lights
+	# on a changed road are marked to be checked
+	_, stop_roads = roads.start_refresh(server.ctx.roads)  # type: ignore[attr-defined]
+	log.info("%d road cells, %d roads", db.count_road_cells(), db.count_roads())
 	log.info("%d lights, %d events. Listening on http://%s:%d", db.count_lights(), db.count_events(), cfg.host, cfg.port)
 	try:
 		server.serve_forever()
 	except KeyboardInterrupt:
 		log.info("stopping")
 	finally:
+		stop_roads.set()
 		if stop_import is not None:
 			stop_import.set()
 		server.server_close()

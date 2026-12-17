@@ -54,6 +54,14 @@ export interface AdminState {
 	verified: boolean;
 	checking: boolean;
 	message: string;
+	/** the lights to check (their road changed in OpenStreetMap); null: not loaded */
+	reviews: {
+		lights: Array<{ lightId: number; position: { lat: number; lon: number }; reason: string }>;
+		changes: Array<{ text: string }>;
+		roadCells: number;
+		roads: number;
+		error: string;
+	} | null;
 }
 
 /** A light being created or moved by an admin */
@@ -66,6 +74,8 @@ export interface LightEditState {
 	roadName: string;
 	/** the chosen road is two-way: the facing traffic may be flipped */
 	canFlip: boolean;
+	/** meters from the light to the next crossing of the facing traffic, null: none */
+	toCrossingM: number | null;
 }
 
 /** GPS navigation: the next maneuver and what is left of the trip */
@@ -176,8 +186,8 @@ export function createUiState(settings: Settings, userId: string, userIdShort: s
 		phaseEditor: null,
 		tiles: { count: 0, downloading: false, done: 0, total: 0, failed: 0 },
 		storage: "",
-		admin: { key: "", verified: false, checking: false, message: "" },
-		edit: { active: false, lightId: null, step: "loading", roadName: "", canFlip: false },
+		admin: { key: "", verified: false, checking: false, message: "", reviews: null },
+		edit: { active: false, lightId: null, step: "loading", roadName: "", canFlip: false, toCrossingM: null },
 		toasts: [],
 		dotsBlocked: false,
 		userId,

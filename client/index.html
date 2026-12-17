@@ -129,10 +129,13 @@
 			<button class="plain" @click="a.cancelPicking()">Cancel</button>
 		</div>
 		<div class="strip admin" x-show="ui.edit.active">
-			<span x-text="ui.edit.step === 'loading' ? 'Loading the roads…'
+			<span x-text="ui.edit.step === 'loading' ? 'Downloading the roads (once)…'
 				: ui.edit.step === 'road' ? 'Tap the road of the light'
 				: ui.edit.step === 'saving' ? 'Saving…'
-				: 'Drag the light along ' + (ui.edit.roadName || 'the road')"></span>
+				: 'Drag the light along ' + (ui.edit.roadName || 'the road')
+					+ (ui.edit.toCrossingM === null ? '' : ui.edit.toCrossingM === 0 ? ' · on the crossing' : ' · ' + ui.edit.toCrossingM + ' m to the crossing')"></span>
+			<button class="plain" x-show="ui.edit.step === 'drag'" @click="a.nudgeEdit(-1)" title="1 m back, against the traffic">−1 m</button>
+			<button class="plain" x-show="ui.edit.step === 'drag'" @click="a.nudgeEdit(1)" title="1 m ahead, towards the crossing">+1 m</button>
 			<button class="plain" x-show="ui.edit.step === 'drag' && ui.edit.canFlip" @click="a.flipEdit()" title="Face the traffic of the other direction">Flip</button>
 			<button class="plain strong" x-show="ui.edit.step === 'drag'" @click="a.saveEdit()" x-text="ui.edit.lightId === null ? 'Create' : 'Move here'"></button>
 			<button class="plain" x-show="ui.edit.step !== 'saving'" @click="a.cancelEdit()">Cancel</button>
@@ -317,6 +320,24 @@
 				<button type="button" class="btn admin" x-show="!ui.admin.verified" :disabled="!ui.admin.key || ui.admin.checking" @click="a.verifyAdmin()" x-text="ui.admin.checking ? 'Checking…' : 'Verify'"></button>
 				<button type="button" class="btn" x-show="ui.admin.verified" @click="a.forgetAdmin()">Forget the key</button>
 			</div>
+			<template x-if="ui.admin.verified && ui.admin.reviews">
+				<div class="reviews">
+					<h4>Lights to check <button type="button" class="plain" @click="a.loadReviews()">Refresh</button></h4>
+					<p class="note" x-show="ui.admin.reviews.error" x-text="'Not loaded: ' + ui.admin.reviews.error"></p>
+					<p class="note" x-show="!ui.admin.reviews.error && ui.admin.reviews.lights.length === 0">None: no road under a light changed in OpenStreetMap.</p>
+					<template x-for="r in ui.admin.reviews.lights" :key="r.lightId">
+						<div class="trip">
+							<span class="grow" x-text="'#' + r.lightId + ': ' + r.reason"></span>
+							<button type="button" class="btn admin" @click="a.showReview(r.lightId, r.position.lat, r.position.lon)">Show</button>
+							<button type="button" class="btn" @click="a.reviewChecked(r.lightId)" title="The light is right: take it out of the list">Checked</button>
+						</div>
+					</template>
+					<p class="note" x-text="ui.admin.reviews.roadCells + ' road cells (' + ui.admin.reviews.roads + ' roads) on the server, downloaded again every week.'"></p>
+					<template x-for="(c, i) in ui.admin.reviews.changes" :key="i">
+						<p class="note change" x-text="c.text"></p>
+					</template>
+				</div>
+			</template>
 		</form>
 	</aside>
 

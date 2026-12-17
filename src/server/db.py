@@ -11,7 +11,7 @@ import json
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import geo
@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS lights (
 	-- 1: deleted by an admin. The row and its events are kept (an OSM import does not bring
 	-- the light back), but no query returns it any more
 	deleted INTEGER NOT NULL DEFAULT 0,
+	-- why an admin should check the light (its road changed in OpenStreetMap), '' when fine
+	review TEXT NOT NULL DEFAULT '',
 	UNIQUE (osm_node_id, approach_key)
 );
 CREATE INDEX IF NOT EXISTS lights_position ON lights(lat, lon);
@@ -89,23 +91,46 @@ CREATE TABLE IF NOT EXISTS outages (
 	resolved INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS outages_light ON outages(light_id);
--- drivable roads of the import area with their speed limits (km/h, 0 when unknown),
--- replaced by every import
-CREATE TABLE IF NOT EXISTS speed_roads (
+-- drivable roads (OpenStreetMap ways), downloaded by grid cells (roads.py) when a client
+-- first needs them, and downloaded again every week to see what changed
+CREATE TABLE IF NOT EXISTS roads (
 	osm_way_id INTEGER PRIMARY KEY,
 	south REAL NOT NULL,
 	west REAL NOT NULL,
 	north REAL NOT NULL,
 	east REAL NOT NULL,
-	-- 1: the traffic follows the points, -1: against them, 0: both ways
-	oneway INTEGER NOT NULL,
-	forward_kmh INTEGER NOT NULL,
-	backward_kmh INTEGER NOT NULL,
-	highway TEXT NOT NULL,
-	-- JSON [[lat, lon], ...] in the order of the way's nodes
-	points TEXT NOT NULL
+	-- JSON [node id, ...] and [[lat, lon], ...], in the order of the way
+	nodes TEXT NOT NULL,
+	points TEXT NOT NULL,
+	-- JSON {key: value} of the OSM tags that matter (roads.KEPT_TAGS)
+	tags TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS speed_roads_lat ON speed_roads(south, north);
+CREATE INDEX IF NOT EXISTS roads_lat ON roads(south, north);
+-- the cells downloaded (dates in seconds): `fetched` is the last success
+CREATE TABLE IF NOT EXISTS road_cells (
+	cell TEXT PRIMARY KEY,
+	fetched REAL NOT NULL DEFAULT 0,
+	failed REAL NOT NULL DEFAULT 0
+);
+-- the ways each cell's download returned (a way crossing two cells is in both)
+CREATE TABLE IF NOT EXISTS road_cell_ways (
+	cell TEXT NOT NULL,
+	osm_way_id INTEGER NOT NULL,
+	PRIMARY KEY (cell, osm_way_id)
+);
+CREATE INDEX IF NOT EXISTS road_cell_ways_way ON road_cell_ways(osm_way_id);
+-- what the weekly downloads found changed in OpenStreetMap
+CREATE TABLE IF NOT EXISTS road_changes (
+	id INTEGER PRIMARY KEY,
+	date_ms REAL NOT NULL,
+	cell TEXT NOT NULL,
+	osm_way_id INTEGER NOT NULL,
+	-- added, removed, geometry (nodes or positions), tags
+	kind TEXT NOT NULL,
+	name TEXT NOT NULL,
+	-- JSON [light id, ...]: the lights standing on the way, marked to be checked
+	light_ids TEXT NOT NULL
+);
 -- cached rhythm estimate of a light (JSON), recomputed when new events arrive
 CREATE TABLE IF NOT EXISTS rhythms (
 	light_id INTEGER PRIMARY KEY REFERENCES lights(id),
@@ -127,6 +152,31 @@ class LightRow:
 	approach_path: list[tuple[float, float]]
 	# OSM way of the approach (see Road in the protocol), {} when unknown
 	road: dict
+
+
+@dataclass
+class RoadRow:
+	"""A drivable OSM way: its nodes, their positions, and the tags that matter."""
+
+	osm_way_id: int
+	nodes: list[int]
+	points: list[tuple[float, float]]
+	tags: dict
+
+	@property
+	def name(self) -> str:
+		return str(self.tags.get("name", "") or self.tags.get("ref", ""))
+
+
+@dataclass
+class RoadChange:
+	osm_way_id: int
+	# added, removed, geometry, tags
+	kind: str
+	name: str
+	# the change may move the lights on the way (they get a review reason)
+	placement: bool
+	light_ids: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -180,6 +230,10 @@ class Database:
 				c.execute("ALTER TABLE lights ADD COLUMN road TEXT NOT NULL DEFAULT ''")
 			if "deleted" not in columns:
 				c.execute("ALTER TABLE lights ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+			if "review" not in columns:
+				c.execute("ALTER TABLE lights ADD COLUMN review TEXT NOT NULL DEFAULT ''")
+			# The roads of the import area, replaced by the roads downloaded by cells
+			c.execute("DROP TABLE IF EXISTS speed_roads")
 
 	def connection(self) -> sqlite3.Connection:
 		if self.path == ":memory:":
@@ -257,32 +311,104 @@ class Database:
 		# A database saved by an older server gets the newer columns
 		self._migrate()
 
-	# ------------------------------------------------------------ speed limits
+	# ------------------------------------------------------------ roads (by cells, see roads.py)
 
-	def replace_speed_roads(self, roads: list[tuple[int, list[tuple[float, float]], int, int, int, str]]) -> None:
-		"""Replaces every stored road by `roads`: (osm way id, points, oneway, forward km/h,
-		backward km/h, highway), in one transaction."""
-		rows = []
-		for way_id, points, oneway, forward, backward, highway in roads:
-			lats, lons = [p[0] for p in points], [p[1] for p in points]
-			rows.append((way_id, min(lats), min(lons), max(lats), max(lons), oneway, forward, backward, highway, _encode_path(points)))
+	def road_cell(self, cell: str) -> tuple[float, float] | None:
+		"""(last download, last failure) of a cell, in seconds; None when never asked."""
+		return self.connection().execute("SELECT fetched, failed FROM road_cells WHERE cell = ?", (cell,)).fetchone()
+
+	def road_cell_failed(self, cell: str, date: float) -> None:
 		with self.connection() as c:
-			c.execute("DELETE FROM speed_roads")
-			c.executemany("INSERT OR REPLACE INTO speed_roads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+			c.execute("INSERT INTO road_cells(cell, failed) VALUES (?, ?) ON CONFLICT(cell) DO UPDATE SET failed = excluded.failed", (cell, date))
 
-	def count_speed_roads(self) -> int:
-		return self.connection().execute("SELECT COUNT(*) FROM speed_roads").fetchone()[0]
-
-	def speed_roads_in_bbox(
-		self, south: float, west: float, north: float, east: float
-	) -> list[tuple[int, list[tuple[float, float]], int, int, int, str]]:
-		"""The stored roads crossing the box (by their bounding box), as replace_speed_roads takes them."""
+	def stale_road_cells(self, before: float, limit: int) -> list[str]:
+		"""The downloaded cells whose last download is older than `before`, oldest first."""
 		rows = self.connection().execute(
-			"SELECT osm_way_id, points, oneway, forward_kmh, backward_kmh, highway FROM speed_roads "
-			"WHERE south <= ? AND north >= ? AND west <= ? AND east >= ?",
+			"SELECT cell FROM road_cells WHERE fetched > 0 AND fetched < ? ORDER BY fetched LIMIT ?", (before, limit)
+		)
+		return [row[0] for row in rows]
+
+	def count_road_cells(self) -> int:
+		return self.connection().execute("SELECT COUNT(*) FROM road_cells WHERE fetched > 0").fetchone()[0]
+
+	def count_roads(self) -> int:
+		return self.connection().execute("SELECT COUNT(*) FROM roads").fetchone()[0]
+
+	def store_road_cell(self, cell: str, ways: list[RoadRow], date: float) -> list[RoadChange]:
+		"""Stores the ways a cell's download returned, in one transaction, and returns what
+		changed since its previous download (nothing the first time). A way no cell returns
+		any more is removed. The lights standing on a way that moved, disappeared or changed
+		its direction get a review reason."""
+		c = self.connection()
+		changes: list[RoadChange] = []
+		with c:
+			row = c.execute("SELECT fetched FROM road_cells WHERE cell = ?", (cell,)).fetchone()
+			known = bool(row and row[0] > 0)
+			before = {r[0] for r in c.execute("SELECT osm_way_id FROM road_cell_ways WHERE cell = ?", (cell,))}
+			after = {way.osm_way_id for way in ways}
+			for way in ways:
+				old = c.execute("SELECT nodes, points, tags FROM roads WHERE osm_way_id = ?", (way.osm_way_id,)).fetchone()
+				nodes, points, tags = json.dumps(way.nodes), _encode_path(way.points), _encode_road(way.tags) or "{}"
+				if old is None:
+					if known:
+						changes.append(RoadChange(way.osm_way_id, "added", way.name, False))
+				elif (old[0], old[1]) != (nodes, points):
+					changes.append(RoadChange(way.osm_way_id, "geometry", way.name, True))
+				elif old[2] != tags:
+					old_tags = json.loads(old[2])
+					placement = any(old_tags.get(k, "") != way.tags.get(k, "") for k in ("oneway", "junction", "highway"))
+					changes.append(RoadChange(way.osm_way_id, "tags", way.name, placement))
+				lats, lons = [p[0] for p in way.points], [p[1] for p in way.points]
+				c.execute(
+					"INSERT OR REPLACE INTO roads VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+					(way.osm_way_id, min(lats), min(lons), max(lats), max(lons), nodes, points, tags),
+				)
+				c.execute("INSERT OR IGNORE INTO road_cell_ways(cell, osm_way_id) VALUES (?, ?)", (cell, way.osm_way_id))
+			for way_id in before - after:
+				c.execute("DELETE FROM road_cell_ways WHERE cell = ? AND osm_way_id = ?", (cell, way_id))
+				if c.execute("SELECT 1 FROM road_cell_ways WHERE osm_way_id = ?", (way_id,)).fetchone() is None:
+					old = c.execute("SELECT tags FROM roads WHERE osm_way_id = ?", (way_id,)).fetchone()
+					tags = json.loads(old[0]) if old else {}
+					changes.append(RoadChange(way_id, "removed", tags.get("name", "") or tags.get("ref", ""), True))
+					c.execute("DELETE FROM roads WHERE osm_way_id = ?", (way_id,))
+			c.execute(
+				"INSERT INTO road_cells(cell, fetched, failed) VALUES (?, ?, 0) ON CONFLICT(cell) DO UPDATE SET fetched = excluded.fetched, failed = 0",
+				(cell, date),
+			)
+			day = time.strftime("%Y-%m-%d", time.gmtime(date))
+			for change in changes:
+				if change.placement:
+					rows = c.execute(
+						"SELECT id FROM lights WHERE deleted = 0 AND road != '' AND json_extract(road, '$.way_id') = ?", (change.osm_way_id,)
+					).fetchall()
+					change.light_ids = [r[0] for r in rows]
+					what = {"removed": "was removed", "geometry": "was redrawn", "tags": "changed its direction"}[change.kind]
+					reason = f"its road {change.name or change.osm_way_id} (way {change.osm_way_id}) {what} in OpenStreetMap ({day})"
+					c.executemany("UPDATE lights SET review = ? WHERE id = ?", [(reason, light_id) for light_id in change.light_ids])
+				c.execute(
+					"INSERT INTO road_changes(date_ms, cell, osm_way_id, kind, name, light_ids) VALUES (?, ?, ?, ?, ?, ?)",
+					(date * 1000, cell, change.osm_way_id, change.kind, change.name, json.dumps(change.light_ids)),
+				)
+		return changes
+
+	def roads_in_bbox(self, south: float, west: float, north: float, east: float) -> list[RoadRow]:
+		"""The stored roads crossing the box (by their bounding box)."""
+		rows = self.connection().execute(
+			"SELECT osm_way_id, nodes, points, tags FROM roads WHERE south <= ? AND north >= ? AND west <= ? AND east >= ?",
 			(north, south, east, west),
 		).fetchall()
-		return [(way_id, [(lat, lon) for lat, lon in json.loads(points)], oneway, forward, backward, highway) for way_id, points, oneway, forward, backward, highway in rows]
+		return [RoadRow(way_id, json.loads(nodes), [(lat, lon) for lat, lon in json.loads(points)], json.loads(tags)) for way_id, nodes, points, tags in rows]
+
+	def road_changes(self, limit: int) -> list[tuple[float, str, int, str, str, list[int]]]:
+		"""The most recent (date_ms, cell, way id, kind, name, light ids) found by the weekly downloads."""
+		rows = self.connection().execute(
+			"SELECT date_ms, cell, osm_way_id, kind, name, light_ids FROM road_changes ORDER BY id DESC LIMIT ?", (limit,)
+		).fetchall()
+		return [(*row[:5], json.loads(row[5])) for row in rows]
+
+	def lights_to_review(self) -> list[tuple[int, float, float, str]]:
+		"""(id, lat, lon, reason) of the lights an admin should check."""
+		return self.connection().execute("SELECT id, lat, lon, review FROM lights WHERE deleted = 0 AND review != '' ORDER BY id").fetchall()
 
 	# ------------------------------------------------------------ meta
 
@@ -347,9 +473,13 @@ class Database:
 		approach_key) are kept; it leaves its intersection (assign_intersections gives it one)."""
 		with self.connection() as c:
 			c.execute(
-				"UPDATE lights SET lat = ?, lon = ?, approach_bearing = ?, approach_path = ?, road = ?, manual = 1, intersection_id = NULL WHERE id = ?",
+				"UPDATE lights SET lat = ?, lon = ?, approach_bearing = ?, approach_path = ?, road = ?, manual = 1, review = '', intersection_id = NULL WHERE id = ?",
 				(lat, lon, approach_bearing, _encode_path(approach_path), _encode_road(road), light_id),
 			)
+
+	def clear_review(self, light_id: int) -> None:
+		with self.connection() as c:
+			c.execute("UPDATE lights SET review = '' WHERE id = ?", (light_id,))
 
 	def delete_light(self, light_id: int) -> None:
 		"""Deletes a light (admin): it is hidden, its events are kept. It is marked manual so an

@@ -30,14 +30,25 @@ export interface LightsResult {
 	serverTimeMs: number;
 }
 
-/** A drivable road (OSM way), to place a light on it (admin). */
-export interface Road {
-	osmWayId: number;
-	points: Array<{ lat: number; lon: number }>;
-	/** 1: the traffic follows the points, -1: against them, 0: both ways */
-	oneway: number;
-	name: string;
+/** A drivable road (OSM way) to place a light on (admin): the roads of the speed limits. */
+export type Road = Pick<SpeedRoad, "osmWayId" | "points" | "oneway" | "name">;
+
+/** A light whose road changed in OpenStreetMap (admin) */
+export interface LightReview {
+	lightId: number;
+	position: { lat: number; lon: number };
+	reason: string;
 }
+
+export interface Reviews {
+	lights: LightReview[];
+	changes: Array<{ dateMs: number; osmWayId: number; kind: string; name: string; lightIds: number[] }>;
+	roadCells: number;
+	roads: number;
+}
+
+/** A cell the server never downloaded comes from OpenStreetMap: it may take a minute */
+const ROADS_TIMEOUT_MS = 200_000;
 
 /** Creates (id 0) or moves a light (admin); the server snaps it on the road. */
 export interface LightEdit {
@@ -135,9 +146,9 @@ export class Api {
 		};
 	}
 
-	/** The roads crossing a box (~1 km), with their speed limits. */
+	/** The roads crossing a box (~1 km), with their speed limits (the server may download them first). */
 	async speedRoads(box: Box): Promise<SpeedRoad[]> {
-		const raw = await this.call<ProtoObject>("/api/roads/speed", "Box", "SpeedRoadsResponse", box);
+		const raw = await this.call<ProtoObject>("/api/roads/speed", "Box", "SpeedRoadsResponse", box, ROADS_TIMEOUT_MS);
 		return raw.roads.map((r: ProtoObject) => ({
 			osmWayId: Number(r.osmWayId),
 			points: r.points.map((p: ProtoObject) => ({ lat: p.lat, lon: p.lon })),
@@ -145,6 +156,7 @@ export class Api {
 			forwardKmh: r.forwardKmh,
 			backwardKmh: r.backwardKmh,
 			highway: r.highway,
+			name: r.name ?? "",
 		}));
 	}
 
@@ -177,15 +189,25 @@ export class Api {
 		await this.call("/api/admin/check", "HealthRequest", "Ack", {});
 	}
 
-	/** The roads of a box (the server downloads them from OpenStreetMap: may take minutes). */
-	async adminRoads(box: Box): Promise<Road[]> {
-		const raw = await this.call<ProtoObject>("/api/admin/roads", "Box", "RoadsResponse", box, 200_000);
-		return raw.roads.map((r: ProtoObject) => ({ osmWayId: r.osmWayId, points: r.points.map((p: ProtoObject) => ({ lat: p.lat, lon: p.lon })), oneway: r.oneway, name: r.name }));
-	}
-
 	/** Creates or moves a light; returns its id. */
 	async adminSaveLight(edit: LightEdit): Promise<number> {
-		return (await this.call<{ id: number }>("/api/admin/lights", "LightEdit", "Ack", edit, 200_000)).id;
+		return (await this.call<{ id: number }>("/api/admin/lights", "LightEdit", "Ack", edit, ROADS_TIMEOUT_MS)).id;
+	}
+
+	/** The lights to check (their road changed in OpenStreetMap) and the last road changes. */
+	async adminReviews(): Promise<Reviews> {
+		const raw = await this.call<ProtoObject>("/api/admin/reviews", "HealthRequest", "ReviewsResponse", {});
+		return {
+			lights: raw.lights.map((r: ProtoObject) => ({ lightId: r.lightId, position: { lat: r.position.lat, lon: r.position.lon }, reason: r.reason })),
+			changes: raw.changes.map((c: ProtoObject) => ({ dateMs: c.dateMs, osmWayId: Number(c.osmWayId), kind: c.kind, name: c.name, lightIds: c.lightIds })),
+			roadCells: raw.roadCells,
+			roads: raw.roads,
+		};
+	}
+
+	/** The light was checked: it leaves the lights to check, unmoved. */
+	async adminLightChecked(id: number): Promise<void> {
+		await this.call("/api/admin/lights/checked", "LightDelete", "Ack", { id });
 	}
 
 	/** Deletes a light (the server keeps its events). */

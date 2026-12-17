@@ -216,9 +216,10 @@ message HealthResponse {
 
 // ---------------------------------------------------------------- speed limits
 
-// A drivable road (one OpenStreetMap way) with its speed limit in each direction,
-// imported with the lights (the whole import area). Drive mode shows the limit of the
-// road the driver is on.
+// A drivable road (one OpenStreetMap way) with its speed limit in each direction. The
+// server downloads the roads by cells (~1 km) the first time a client needs them, keeps
+// them, and downloads them again every week. Drive mode shows the limit of the road the
+// driver is on; an admin places the lights on these same roads.
 message SpeedRoad {
 	int64 osm_way_id = 1;
 	repeated LatLon points = 2; // in the order of the way's nodes
@@ -226,10 +227,13 @@ message SpeedRoad {
 	uint32 forward_kmh = 4; // limit of the traffic following the points, 0 when unknown
 	uint32 backward_kmh = 5; // limit of the traffic going against them, 0 when unknown
 	string highway = 6; // OSM class: primary, residential, service...
+	string name = 7; // name, or ref (N 406) when it has none
 }
 
 // POST /api/roads/speed (request = Box, shrunk by the server around its center):
-// the roads crossing the box
+// the roads crossing the box. The cells of a small box (one cell asked with a margin)
+// that the server never downloaded are downloaded first: the answer may take a minute,
+// 400 when OpenStreetMap does not answer.
 message SpeedRoadsResponse {
 	repeated SpeedRoad roads = 1;
 }
@@ -240,23 +244,11 @@ message SpeedRoadsResponse {
 
 // POST /api/admin/check (request = HealthRequest) -> Ack: ok when the key is right
 
-// A drivable road (one OpenStreetMap way), to place a light on it
-message Road {
-	int64 osm_way_id = 1;
-	repeated LatLon points = 2; // in the order of the way's nodes
-	int32 oneway = 3; // 1: the traffic follows the points, -1: against them, 0: both ways
-	string name = 4;
-}
-
-// POST /api/admin/roads (request = Box, shrunk by the server around its center)
-message RoadsResponse {
-	repeated Road roads = 1;
-}
-
 // POST /api/admin/lights -> Ack (id of the light)
 // Creates (id = 0) or moves a light. The server snaps the position on the road
 // (osm_way_id when given, the nearest road otherwise), takes the driving direction
-// closest to approach_bearing and computes the approach road itself.
+// closest to approach_bearing and computes the approach road itself, from the roads of
+// /api/roads/speed. Moving a light takes it out of the lights to check.
 message LightEdit {
 	uint32 id = 1;
 	LatLon position = 2;
@@ -269,4 +261,32 @@ message LightEdit {
 // keeps it and its events, and an OSM import does not bring it back.
 message LightDelete {
 	uint32 id = 1;
+}
+
+// POST /api/admin/lights/checked (request = LightDelete) -> Ack (id of the light)
+// The light was checked: it leaves the lights to check without moving.
+
+// A light whose road changed in OpenStreetMap (seen by the weekly download of its cell)
+message LightReview {
+	uint32 light_id = 1;
+	LatLon position = 2;
+	string reason = 3;
+}
+
+// A change of a road between two downloads of its cell
+message RoadChange {
+	double date_ms = 1;
+	string cell = 2;
+	int64 osm_way_id = 3;
+	string kind = 4; // added, removed, geometry (nodes or positions), tags
+	string name = 5;
+	repeated uint32 light_ids = 6; // the lights standing on it, marked to be checked
+}
+
+// POST /api/admin/reviews (request = HealthRequest)
+message ReviewsResponse {
+	repeated LightReview lights = 1; // the lights to check
+	repeated RoadChange changes = 2; // the most recent changes first
+	uint32 road_cells = 3; // cells the server downloaded
+	uint32 roads = 4; // roads it keeps
 }

@@ -48,3 +48,15 @@ OVERPASS = {
 
 USER = "ab" * 32
 OTHER_USER = "cd" * 32
+
+
+def overpass_in_box(data, box):
+	"""What Overpass answers to roads.cell_query(box): the ways with a node in the box, and their nodes."""
+	s, w, n, e = box
+	nodes = {el["id"]: el for el in data["elements"] if el["type"] == "node"}
+	ways = [
+		el for el in data["elements"]
+		if el["type"] == "way" and any(s <= nodes[ref]["lat"] <= n and w <= nodes[ref]["lon"] <= e for ref in el["nodes"] if ref in nodes)
+	]
+	refs = {ref for way in ways for ref in way["nodes"]}
+	return {"elements": [nodes[ref] for ref in sorted(refs) if ref in nodes] + ways}

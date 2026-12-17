@@ -5,9 +5,9 @@ import { angleDiff, bearing, destination, haversine, pointAlong, polylineLength,
 import { rotationUnlocked } from "@/client/app/map/gestures";
 import { tileKey, tilesAround, VECTOR_MAX_ZOOM } from "@/client/app/map/offlineTiles";
 import { formatSpan, scaleFraction } from "@/client/app/map/zoomScale";
-import { nearestRoad, placedLight, placeOnRoad, slideTo } from "@/client/app/model/placement";
+import { crossingKeys, crossingsAlong, nearestRoad, nudge, placedLight, placeOnRoad, slideTo, SNAP_M, toNextCrossing } from "@/client/app/model/placement";
 import { LIMIT_CONFIRM_MS, LIMIT_LOST_MS, matchRoad, SpeedLimitTracker, type SpeedRoad } from "@/client/app/model/speedLimit";
-import { cellBox, cellKey, cellsAround, SpeedRoadStore } from "@/client/app/sync/speedRoads";
+import { cellBox, cellKey, cellsAround, cellsWithin, SpeedRoadStore } from "@/client/app/sync/speedRoads";
 import type { Road } from "@/client/app/net/api";
 import { options, parseLatLon } from "@/client/app/options";
 import { generateUserId, getUserId, USER_ID_KEY } from "@/client/app/userId";
@@ -123,6 +123,33 @@ describe("light placement (admin)", () => {
 		const end = placedLight(slideTo(placement, destination(o, 90, 500)));
 		expect(haversine(end.position, street.points[1])).toBeLessThan(0.5);
 	});
+
+	it("knows the crossings: snaps on them, nudges to the meter, tells the distance", () => {
+		// a side street leaves the street 120 m east of o (same OSM node: same point)
+		const corner = street.points[1];
+		const crossing = destination(o, 90, 120);
+		const withCorner: Road = { ...street, points: [o, crossing, corner] };
+		const side: Road = { osmWayId: 3, points: [crossing, destination(crossing, 0, 80)], oneway: 0, name: "Side" };
+		const keys = crossingKeys([withCorner, side, north]);
+		const along = crossingsAlong(withCorner, keys);
+		expect(along).toHaveLength(1);
+		expect(along[0]).toBeCloseTo(120, 0);
+		// traffic going east, 30 m before the crossing
+		let placement = placeOnRoad(withCorner, destination(o, 90, 90), 90, along);
+		expect(toNextCrossing(placement)).toBeCloseTo(30, 0);
+		placement = nudge(placement, 1);
+		expect(toNextCrossing(placement)).toBeCloseTo(29, 0);
+		placement = nudge(placement, -3);
+		expect(toNextCrossing(placement)).toBeCloseTo(32, 0);
+		// dragged within SNAP_M of the crossing: on it
+		placement = slideTo(placement, destination(crossing, 270, SNAP_M - 0.5));
+		expect(haversine(placedLight(placement).position, crossing)).toBeLessThan(0.01);
+		expect(toNextCrossing(placement)).toBe(0);
+		// the traffic going west has no crossing ahead once past it
+		const west = placeOnRoad(withCorner, destination(o, 90, 90), 270, along);
+		expect(toNextCrossing(west)).toBeNull();
+		expect(toNextCrossing(nudge(west, -40))).toBeCloseTo(10, 0);
+	});
 });
 
 describe("map", () => {
@@ -160,6 +187,7 @@ describe("speed limits", () => {
 		forwardKmh,
 		backwardKmh,
 		highway,
+		name: "",
 	});
 	// An avenue going east (50, 30 westwards), a street going north from its middle (30),
 	// a parking aisle 8 m south of the avenue, a oneway going west 25 m north (70)
@@ -228,6 +256,52 @@ describe("speed limits", () => {
 		expect(store.size).toBe(2);
 		const { southWest, northEast } = cellBox("4880:162");
 		expect([...store.near({ lat: (southWest.lat + northEast.lat) / 2, lon: (southWest.lon + northEast.lon) / 2 })]).toHaveLength(1);
+	});
+
+	it("gives the admin the cells around a light, fetched once, also while a driver fetch runs", async () => {
+		const p = { lat: 48.8051, lon: 2.4374 };
+		expect(cellsWithin(p, 300).sort()).toEqual(["4880:162"]);
+		expect(cellsWithin({ lat: 48.8099, lon: 2.4374 }, 300).sort()).toEqual(["4880:162", "4881:162"]);
+		let calls = 0;
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		const store = new SpeedRoadStore(async (box) => {
+			calls++;
+			await gate;
+			const center = { lat: (box.southWest.lat + box.northEast.lat) / 2, lon: (box.southWest.lon + box.northEast.lon) / 2 };
+			return [{ ...road(calls, center, 90, 100, 30), name: "Rue " + calls }];
+		});
+		const driver = store.ensure(p, null, 0);
+		let counted = -1;
+		const admin = store.ensureArea(p, 300, 0, (n) => (counted = n));
+		expect(counted).toBe(1);
+		release();
+		expect(await admin).toEqual([]);
+		await driver;
+		expect(calls).toBe(1); // the admin waited for the driver's fetch
+		expect(store.hasArea(p, 300)).toBe(true);
+		expect([...store.near(p, 400)].map((r) => r.name)).toEqual(["Rue 1"]);
+		// already there: nothing to fetch
+		expect(await store.ensureArea(p, 300, 1000, (n) => (counted = n))).toEqual([]);
+		expect(counted).toBe(0);
+		expect(calls).toBe(1);
+	});
+
+	it("forgets a road that left a refreshed cell, and tells the admin a failed cell", async () => {
+		const p = { lat: 48.8051, lon: 2.4374 };
+		let roads = [road(1, p, 90, 100, 30), road(2, p, 0, 100, 30)];
+		let fail = false;
+		const store = new SpeedRoadStore(async () => {
+			if (fail) throw new Error("offline");
+			return roads;
+		});
+		await store.ensure(p, null, 0);
+		expect(store.size).toBe(2);
+		roads = [road(1, p, 90, 100, 30)];
+		await store.ensure(p, null, 8 * 24 * 3600_000);
+		expect(store.size).toBe(1);
+		fail = true;
+		expect(await store.ensureArea({ lat: 48.9051, lon: 2.4374 }, 100, 0)).toEqual(["4890:162"]);
 	});
 
 	it("asks an empty cell again soon (roads imported later), a full one after a week", async () => {

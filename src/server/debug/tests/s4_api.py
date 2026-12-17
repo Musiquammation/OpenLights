@@ -10,14 +10,14 @@ import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from server import api, geo, rhythm
+from server import api, geo, rhythm, roads
 from server.config import Config
 from server.db import Database, now_ms
 from server.debug.rhythm_sim import simulate
 from server.generated import openlights_pb2 as pb
-from server.importer import import_data, import_speed_roads
+from server.importer import import_data
 from server.server import create_server
-from server.debug.fixtures import LAT, LON, OTHER_USER, OVERPASS, USER
+from server.debug.fixtures import LAT, LON, OTHER_USER, OVERPASS, USER, overpass_in_box
 
 
 class ApiTest(unittest.TestCase):
@@ -61,16 +61,43 @@ class ApiTest(unittest.TestCase):
 		self.assertAlmostEqual((south + north) / 2, LAT)
 
 	def test_speed_roads(self):
-		import_speed_roads(self.db, OVERPASS)
+		downloads = []
+		self.ctx = api.Context(self.db, self.cfg, download_roads=lambda _cfg, box: downloads.append(box) or overpass_in_box(OVERPASS, box))
 		d = 0.0002
-		box = pb.Box(south_west=pb.LatLon(lat=LAT - d, lon=LON - d), north_east=pb.LatLon(lat=LAT + d, lon=LON + d))
+		box = pb.Box(south_west=pb.LatLon(lat=LAT + 0.005 - d, lon=LON - d), north_east=pb.LatLon(lat=LAT + 0.005 + d, lon=LON + d))
+		# the cell of the box is downloaded: way 100 and 101 cross its southern margin, 102 its north
 		roads = {road.osm_way_id: road for road in api.speed_roads(self.ctx, box).roads}
+		self.assertEqual(len(downloads), 1)
+		self.assertEqual(roads, {})  # none crosses the small box itself
+		near = pb.Box(south_west=pb.LatLon(lat=LAT - d, lon=LON - d), north_east=pb.LatLon(lat=LAT + d, lon=LON + d))
+		roads = {road.osm_way_id: road for road in api.speed_roads(self.ctx, near).roads}
 		self.assertEqual(sorted(roads), [100, 101])
 		self.assertEqual((roads[100].forward_kmh, roads[100].backward_kmh, roads[100].highway), (50, 50, "primary"))
 		self.assertEqual(len(roads[100].points), 3)
-		# a huge box is shrunk to 3 km around its center: way 102 (1.1 km north) is in, 103 (2.2 km) is not
+		count = len(downloads)
+		api.speed_roads(self.ctx, near)
+		self.assertEqual(len(downloads), count)  # kept in the database
+		# a huge box is shrunk to 3 km around its center and downloads nothing: the stored roads
 		huge = pb.Box(south_west=pb.LatLon(lat=LAT - 1, lon=LON - 1), north_east=pb.LatLon(lat=LAT + 1, lon=LON + 1))
 		self.assertEqual({road.osm_way_id for road in api.speed_roads(self.ctx, huge).roads}, {100, 101, 102})
+		self.assertEqual(len(downloads), count)
+		# OpenStreetMap does not answer: an error, the client tries again
+		def busy(_cfg, _box):
+			raise RuntimeError("busy")
+		self.ctx = api.Context(self.db, self.cfg, download_roads=busy)
+		far = pb.Box(south_west=pb.LatLon(lat=LAT + 0.02 - d, lon=LON - d), north_east=pb.LatLon(lat=LAT + 0.02 + d, lon=LON + d))
+		with self.assertRaises(api.ApiError):
+			api.speed_roads(self.ctx, far)
+
+	def test_speed_road_names(self):
+		data = {"elements": OVERPASS["elements"][:-6] + [
+			{"type": "way", "id": 100, "nodes": [10, 1, 11], "tags": {"highway": "primary", "name": "Rue X"}},
+			{"type": "way", "id": 101, "nodes": [20, 1, 21], "tags": {"highway": "trunk", "ref": "N 6"}},
+		]}
+		self.ctx = api.Context(self.db, self.cfg, download_roads=lambda _cfg, box: overpass_in_box(data, box))
+		d = 0.0002
+		near = pb.Box(south_west=pb.LatLon(lat=LAT - d, lon=LON - d), north_east=pb.LatLon(lat=LAT + d, lon=LON + d))
+		self.assertEqual({road.osm_way_id: road.name for road in api.speed_roads(self.ctx, near).roads}, {100: "Rue X", 101: "N 6"})
 
 	def test_events_roundtrip(self):
 		light_id = self.circle().lights[0].id
@@ -308,7 +335,7 @@ class AdminLightsTest(unittest.TestCase):
 
 		def download(_cfg, box):
 			self.downloads.append(box)
-			return OVERPASS
+			return overpass_in_box(OVERPASS, box)
 
 		self.ctx = api.Context(self.db, self.cfg, download_roads=download)
 
@@ -316,33 +343,47 @@ class AdminLightsTest(unittest.TestCase):
 		self.db.close()
 		self.directory.cleanup()
 
-	def box(self, lat=LAT, lon=LON, d=0.008):
-		return pb.Box(south_west=pb.LatLon(lat=lat - d, lon=lon - d), north_east=pb.LatLon(lat=lat + d, lon=lon + d))
-
 	def edit(self, lat, lon, bearing, light_id=0, way=0):
 		return api.admin_save_light(self.ctx, pb.LightEdit(id=light_id, position=pb.LatLon(lat=lat, lon=lon), approach_bearing=bearing, osm_way_id=way))
 
 	def stored(self, light_id):
 		return self.db.lights_by_ids([light_id])[0]
 
-	def test_roads(self):
-		roads = api.admin_roads(self.ctx, self.box())
-		# the footway is not a road
-		self.assertEqual(sorted(r.osm_way_id for r in roads.roads), [100, 101, 102, 103])
-		self.assertEqual(next(r for r in roads.roads if r.osm_way_id == 102).oneway, 1)
-		# the same box comes from the cache, a nearby one too (~100 m away), a farther one does not
-		api.admin_roads(self.ctx, self.box())
-		api.admin_roads(self.ctx, self.box(lat=LAT + 0.001))
-		self.assertEqual(len(self.downloads), 1)
-		api.admin_roads(self.ctx, self.box(lat=LAT + 0.006))
-		self.assertEqual(len(self.downloads), 2)
+	def test_placed_on_the_stored_roads(self):
+		# the roads around the light are downloaded once (the client had them already, from the same cells)
+		light_id = self.edit(LAT, LON + 0.0002, 90).id
+		count = len(self.downloads)
+		self.assertGreater(count, 0)
+		self.edit(LAT, LON + 0.0003, 90, light_id=light_id)
+		self.assertEqual(len(self.downloads), count)
+		# Overpass busy: the cells already downloaded are enough
+		self.ctx.roads.download = lambda _cfg, _box: (_ for _ in ()).throw(RuntimeError("busy"))
+		self.edit(LAT, LON + 0.0004, 90, light_id=light_id)
+
+	def test_reviews(self):
+		light_id = self.db.lights_in_circle(LAT + 0.02, LON, 1)[0].id  # node 3, way 103
+		self.edit(LAT + 0.02, LON, 90, light_id=light_id, way=103)
+		# a week later, way 103 is gone from OpenStreetMap
+		data = {"elements": [el for el in OVERPASS["elements"] if not (el["type"] == "way" and el["id"] == 103)]}
+		self.ctx.roads.download = lambda _cfg, box: overpass_in_box(data, box)
+		self.ctx.roads.refresh_stale(now=now_ms() / 1000 + roads.REFRESH_S + 1)
+		reviews = api.admin_reviews(self.ctx, pb.HealthRequest())
+		self.assertEqual([r.light_id for r in reviews.lights], [light_id])
+		self.assertIn("removed", reviews.lights[0].reason)
+		self.assertIn((103, "removed"), [(c.osm_way_id, c.kind) for c in reviews.changes])
+		self.assertGreater(reviews.road_cells, 0)
+		# checked by an admin: out of the list, unmoved
+		before = self.stored(light_id)
+		api.admin_light_checked(self.ctx, pb.LightDelete(id=light_id))
+		self.assertEqual(list(api.admin_reviews(self.ctx, pb.HealthRequest()).lights), [])
+		self.assertEqual(self.stored(light_id), before)
+		with self.assertRaises(api.ApiError):
+			api.admin_light_checked(self.ctx, pb.LightDelete(id=9999))
 
 	def test_create_between_two_nodes(self):
-		api.admin_roads(self.ctx, self.box())
 		# 20 m east of node 1 on way 100 (10 - 1 - 11), a few meters off the road, traffic going east
 		lon = LON + 20 / (111_320 * math.cos(math.radians(LAT)))
 		light_id = self.edit(LAT + 0.00003, lon, 85).id
-		self.assertEqual(len(self.downloads), 1)  # the roads shown to the admin are reused
 		light = self.stored(light_id)
 		self.assertLess(light.osm_node_id, 0)
 		self.assertAlmostEqual(light.lat, LAT, places=6)  # snapped on the road
@@ -418,6 +459,8 @@ class AdminLightsTest(unittest.TestCase):
 			self.assertEqual((status, ack.ok, ack.message), (403, False, "bad admin key"))
 			self.assertEqual(post("/api/admin/lights", pb.LightEdit(), "wrong")[0], 403)
 			self.assertEqual(post("/api/admin/lights/delete", pb.LightDelete(id=1), "wrong")[0], 403)
+			self.assertEqual(post("/api/admin/reviews", pb.HealthRequest(), "wrong")[0], 403)
+			self.assertEqual(post("/api/admin/roads", pb.Box(), "k")[0], 404)  # replaced by /api/roads/speed
 			self.cfg.admin_key = ""
 			self.assertEqual(post("/api/admin/check", pb.HealthRequest(), "")[0], 404)
 		finally:

@@ -1,5 +1,5 @@
-// Speed limit of the road the driver is on. The server imports every drivable road of
-// the area with its limit in each direction (OSM maxspeed, maxspeed:forward/backward,
+// Speed limit of the road the driver is on. The server downloads every drivable road by
+// cells (~1 km) with its limit in each direction (OSM maxspeed, maxspeed:forward/backward,
 // zone tags); the GPS fix is matched on the nearest road that goes the driver's way,
 // and SpeedLimitTracker only changes the shown limit once the new one is steady.
 
@@ -16,6 +16,8 @@ export interface SpeedRoad {
 	backwardKmh: number;
 	/** OSM class: primary, residential, service... */
 	highway: string;
+	/** name, or ref (N 406) when it has none */
+	name: string;
 }
 
 export interface RoadMatch {

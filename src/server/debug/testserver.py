@@ -11,9 +11,9 @@ import sys
 
 from ..config import Config
 from ..db import Database
-from ..importer import import_data, import_speed_roads
+from ..importer import import_data
 from ..server import create_server
-from .fixtures import OVERPASS
+from .fixtures import OVERPASS, overpass_in_box
 
 
 def main() -> int:
@@ -24,8 +24,9 @@ def main() -> int:
 	db = Database(args.db)
 	if db.count_lights() == 0:
 		import_data(db, cfg, OVERPASS)
-		import_speed_roads(db, OVERPASS)
 	server = create_server(cfg, db, port=0)
+	# The roads come from the fixture, not from Overpass
+	server.ctx.roads.download = lambda _cfg, box: overpass_in_box(OVERPASS, box)  # type: ignore[attr-defined]
 	print(f"PORT {server.server_address[1]}", flush=True)
 	try:
 		server.serve_forever()

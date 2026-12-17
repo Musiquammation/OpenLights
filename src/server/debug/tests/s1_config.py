@@ -18,7 +18,7 @@ MAX_INTERSECTION_RADIUS=250
 # SERVER
 DB_PATH=data/test.sqlite
 OSM_IMPORT_BBOX=1,2,3,4
-OSM_MOTORWAY_BBOX=5,6,7,8
+OSM_IMPORT_AREA=Somewhere
 
 # CLIENT
 GPS_DOTS_STARTPOS=48.1,2.2
@@ -44,19 +44,19 @@ class ConfigTest(unittest.TestCase):
 		self.assertEqual(cfg.time_speed, 2.5)
 		self.assertEqual(cfg.max_intersection_radius, 250)
 		self.assertEqual(cfg.osm_import_bbox, (1, 2, 3, 4))
-		self.assertEqual(cfg.osm_motorway_bbox, (5, 6, 7, 8))
+		self.assertEqual(cfg.osm_import_area, "Somewhere")
 		self.assertEqual(cfg.dots_start, (48.1, 2.2))
 		self.assertTrue(str(cfg.db_path).endswith("data/test.sqlite"))
 
 	def test_env_overrides(self):
 		env = apply_env_overrides(parse_env(ENV), {
 			"PORT": "9100", "EVENTS_PER_LIGHT": "12", "ADMIN_KEY": "secret",
-			"OSM_MOTORWAY_BBOX": "", "SERVER_URL": "http://ignored", "GPS_DOTS_STARTPOS": "1,1",
+			"OSM_IMPORT_AREA": "", "SERVER_URL": "http://ignored", "GPS_DOTS_STARTPOS": "1,1",
 		})
 		self.assertEqual(env["SHARED"]["PORT"], 9100)
 		self.assertEqual(env["SERVER"]["EVENTS_PER_LIGHT"], 12)
 		self.assertEqual(env["SERVER"]["ADMIN_KEY"], "secret")
-		self.assertEqual(env["SERVER"]["OSM_MOTORWAY_BBOX"], "")
+		self.assertEqual(env["SERVER"]["OSM_IMPORT_AREA"], "")
 		# CLIENT keys are not read from the environment
 		self.assertEqual(env["CLIENT"]["SERVER_URL"], "http://x:1")
 		self.assertEqual(env["CLIENT"]["GPS_DOTS_STARTPOS"], "48.1,2.2")

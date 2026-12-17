@@ -9,8 +9,9 @@ from server import geo
 from server.config import Config
 from server.db import Database, EventRow
 from server import importer
-from server.importer import extract_approaches, extract_lights, extract_speed_roads, import_data, import_speed_roads, overpass_query, parse_maxspeed, speed_limits, speed_roads_query
-from server.debug.fixtures import LAT, LON, OVERPASS, USER
+from server import roads
+from server.importer import extract_approaches, extract_lights, import_data, overpass_query, parse_maxspeed, speed_limits
+from server.debug.fixtures import LAT, LON, OVERPASS, USER, overpass_in_box
 
 
 class ImportTest(unittest.TestCase):
@@ -55,38 +56,6 @@ class ImportTest(unittest.TestCase):
 		self.assertEqual(speed_limits({"source:maxspeed": "sign", "zone:traffic": "FR:rural"}), (80, 80))
 		self.assertEqual(speed_limits({"highway": "living_street"}), (20, 20))
 		self.assertEqual(speed_limits({"highway": "residential", "maxspeed": "signals"}), (0, 0))
-
-	def test_speed_roads_query(self):
-		query = speed_roads_query((1, 2, 3, 4), "Maisons-Alfort")
-		self.assertIn("(area.zone)", query)
-		self.assertIn("residential", query)
-		self.assertIn("geom", query)
-		self.assertIn("(1,2,3,4)", speed_roads_query((1, 2, 3, 4)))
-		with_motorways = speed_roads_query((1, 2, 3, 4), "Maisons-Alfort", (5, 6, 7, 8))
-		self.assertIn('way["highway"~"^(motorway|motorway_link)$"](5,6,7,8);', with_motorways)
-		self.assertIn("(area.zone)", with_motorways)
-
-	def test_speed_roads(self):
-		roads = {road[0]: road for road in extract_speed_roads(OVERPASS)}
-		# the footway is no road; the ways without limit are kept
-		self.assertEqual(sorted(roads), [100, 101, 102, 103])
-		self.assertEqual(roads[100][3:], (50, 50, "primary"))
-		self.assertEqual(roads[101][3:5], (30, 30))
-		self.assertEqual(roads[102][2:5], (1, 0, 0))
-		# geometry of an `out geom` answer
-		way = {"type": "way", "id": 5, "tags": {"highway": "tertiary", "maxspeed": "30"}, "geometry": [{"lat": 1.0, "lon": 2.0}, {"lat": 1.001, "lon": 2.0}]}
-		self.assertEqual(extract_speed_roads({"elements": [way]}), [(5, [(1.0, 2.0), (1.001, 2.0)], 0, 30, 30, "tertiary")])
-
-	def test_speed_roads_are_stored(self):
-		db = Database(":memory:")
-		self.assertEqual(import_speed_roads(db, OVERPASS), 4)
-		# way 100 runs west-east through node 1, way 102 is 1.1 km north
-		near = {road[0] for road in db.speed_roads_in_bbox(LAT - 0.0001, LON - 0.0001, LAT + 0.0001, LON + 0.0001)}
-		self.assertEqual(near, {100, 101})
-		self.assertEqual({road[0] for road in db.speed_roads_in_bbox(LAT + 0.0099, LON - 0.001, LAT + 0.0101, LON + 0.001)}, {102})
-		# a new import replaces the roads
-		import_speed_roads(db, {"elements": []})
-		self.assertEqual(db.count_speed_roads(), 0)
 
 	def test_road_is_stored(self):
 		db = Database(":memory:")
@@ -230,6 +199,127 @@ class ImportRetryTest(unittest.TestCase):
 			raise RuntimeError("overpass busy")
 
 		self.assertFalse(importer.import_until_done(self.db, self.cfg, stop, delays=(60,), run=run))
+
+
+def moved(data, node_id, dlat):
+	"""A copy of an Overpass answer where a node moved north by dlat degrees."""
+	return {"elements": [{**el, "lat": el["lat"] + dlat} if el["type"] == "node" and el["id"] == node_id else el for el in data["elements"]]}
+
+
+class RoadsTest(unittest.TestCase):
+	"""The roads, by cells (roads.py)."""
+
+	def setUp(self):
+		self.db = Database(":memory:")
+		import_data(self.db, Config(), OVERPASS)
+		self.data = OVERPASS
+		self.downloads = []
+
+		def download(_cfg, box):
+			self.downloads.append(box)
+			if self.data is None:
+				raise RuntimeError("busy")
+			return overpass_in_box(self.data, box)
+
+		self.store = roads.RoadStore(self.db, Config(), download)
+
+	def tearDown(self):
+		self.db.close()
+
+	def test_cells(self):
+		# a client asks for a cell with a margin of 0.0002 degree: one cell
+		i, j = 4870, 160
+		box = (i * roads.CELL_LAT - 0.0002, j * roads.CELL_LON - 0.0002, (i + 1) * roads.CELL_LAT + 0.0002, (j + 1) * roads.CELL_LON + 0.0002)
+		self.assertEqual(roads.cells_in_box(box), ["4870:160"])
+		s, w, n, e = roads.cell_box("4870:160")
+		self.assertAlmostEqual(s, 48.70)
+		self.assertAlmostEqual(e, 2.415)
+		self.assertEqual(len(roads.cells_in_box((48.701, 2.401, 48.719, 2.419))), 4)
+		self.assertIn("motorway", roads.cell_query((1, 2, 3, 4)))
+		self.assertIn("(1,2,3,4)", roads.cell_query((1, 2, 3, 4)))
+
+	def test_extract_ways(self):
+		ways = {way.osm_way_id: way for way in roads.extract_ways(OVERPASS)}
+		self.assertEqual(sorted(ways), [100, 101, 102, 103])  # the footway is no road
+		self.assertEqual(ways[100].nodes, [10, 1, 11])
+		self.assertEqual(ways[100].points[1], (LAT, LON))
+		self.assertEqual(ways[100].tags, {"highway": "primary", "maxspeed": "50"})
+		self.assertEqual(speed_limits(ways[101].tags), (30, 30))
+		# the stored roads give the same Overpass answer back (the placement reads that)
+		again = {way.osm_way_id: way for way in roads.extract_ways(roads.as_overpass(list(ways.values())))}
+		self.assertEqual(again, ways)
+
+	def test_downloaded_once(self):
+		box = geo.bbox_around([(LAT + 0.01, LON)], 100)  # node 2 (on a cell border: two cells)
+		cells = len(roads.cells_in_box(box))
+		self.store.ensure(box, now=1000)
+		self.assertEqual(len(self.downloads), cells)
+		self.assertEqual({road.osm_way_id for road in self.store.roads(box)}, {102})
+		self.store.ensure(box, now=2000)
+		self.assertEqual(len(self.downloads), cells)
+		self.assertEqual(self.db.count_road_cells(), cells)
+
+	def test_failed_download(self):
+		self.data = None
+		box = geo.bbox_around([(LAT + 0.01, LON)], 100)
+		with self.assertRaises(roads.RoadsUnavailable):
+			self.store.ensure(box, now=1000)
+		# Overpass is not asked again right away
+		with self.assertRaises(roads.RoadsUnavailable):
+			self.store.ensure(box, now=1000 + roads.RETRY_S / 2)
+		self.assertEqual(len(self.downloads), 1)
+		self.data = OVERPASS
+		self.store.ensure(box, now=1000 + roads.RETRY_S + 1)
+		self.assertEqual(self.db.count_road_cells(), len(roads.cells_in_box(box)))
+
+	def test_weekly_changes(self):
+		box = geo.bbox_around([(LAT + 0.02, LON)], 100)  # node 3, way 103
+		self.store.ensure(box, now=1000)
+		light_id = self.db.lights_in_circle(LAT + 0.02, LON, 1)[0].id
+		self.assertEqual(self.store.refresh_stale(now=2000), [])  # not a week old yet
+		self.assertEqual(self.db.lights_to_review(), [])
+		# a week later, node 40 of way 103 moved
+		self.data = moved(OVERPASS, 40, 0.0001)
+		changes = self.store.refresh_stale(now=1000 + roads.REFRESH_S + 1)
+		self.assertEqual([(c.osm_way_id, c.kind, c.light_ids) for c in changes], [(103, "geometry", [light_id])])
+		reviews = self.db.lights_to_review()
+		self.assertEqual([r[0] for r in reviews], [light_id])
+		self.assertIn("redrawn", reviews[0][3])
+		self.assertEqual(self.db.road_changes(10)[0][2:5], (103, "geometry", ""))
+		# nothing changed since: nothing logged
+		self.assertEqual(self.store.refresh_stale(now=1000 + 2 * roads.REFRESH_S + 2), [])
+		# moving the light (admin) takes it out of the list
+		self.db.move_light(light_id, LAT + 0.02, LON, 90, [])
+		self.assertEqual(self.db.lights_to_review(), [])
+
+	def test_removed_and_added(self):
+		center = (LAT + 0.01, LON)  # node 2, way 102 (oneway)
+		box = geo.bbox_around([center], 100)
+		self.store.ensure(box, now=1000)
+		light_id = self.db.lights_in_circle(*center, 1)[0].id
+		elements = [el for el in OVERPASS["elements"] if el.get("id") != 102 or el["type"] != "way"]
+		elements.append({"type": "way", "id": 105, "nodes": [30, 2, 31], "tags": {"highway": "residential", "oneway": "yes", "name": "New"}})
+		self.data = {"elements": elements}
+		changes = {c.osm_way_id: c for c in self.store.refresh_stale(now=1000 + roads.REFRESH_S + 1)}
+		self.assertEqual({k: c.kind for k, c in changes.items()}, {102: "removed", 105: "added"})
+		self.assertEqual(changes[102].light_ids, [light_id])
+		self.assertEqual({road.osm_way_id for road in self.store.roads(box)}, {105})
+		self.assertIn("removed", self.db.lights_to_review()[0][3])
+		# its direction changing is a change for the lights too, its name is not
+		self.data = {"elements": elements[:-1] + [{**elements[-1], "tags": {"highway": "residential", "name": "New"}}]}
+		changes = self.store.refresh_stale(now=1000 + 2 * roads.REFRESH_S + 2)
+		self.assertEqual([(c.kind, c.placement) for c in changes], [("tags", True)])
+
+	def test_way_in_two_cells(self):
+		# way 101 runs south-north through node 1, which is on a cell border
+		cells = roads.cells_in_box(geo.bbox_around([(LAT, LON)], 60))
+		self.assertGreater(len(cells), 1)
+		self.store.ensure(geo.bbox_around([(LAT, LON)], 60), now=1000)
+		# one cell no longer returns it (a download cut at the border): it stays, from the other
+		self.db.store_road_cell(cells[0], [], 3000)
+		ids = {road.osm_way_id for road in self.db.roads_in_bbox(LAT - 0.001, LON - 0.001, LAT + 0.001, LON + 0.001)}
+		self.assertEqual(ids, {100, 101})
+
 
 
 if __name__ == "__main__":

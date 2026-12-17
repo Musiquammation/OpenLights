@@ -29,7 +29,7 @@ const ROUTE_COLOR = "#1f5ba8";
 /** Shown when the map style cannot be loaded (offline before any visit) */
 const LAND_COLOR = "#f2efe9";
 
-/** Lights are drawn a few meters before their node, on their approach road. */
+/** Lights sharing a node are drawn this far (meters) before it, on their approach road. */
 const MARKER_OFFSET_M = 9;
 /** A tap this close (px) to a light opens it */
 const LIGHT_TAP_PX = 14;
@@ -158,6 +158,7 @@ export class MapView {
 	/** GeoJSON of our layers: kept to be put back when the style (re)loads */
 	private data = new Map<SourceId, GeoJSON.FeatureCollection>(SOURCES.map((id) => [id, collection([])]));
 	private lights = new Map<number, Feature>();
+	private hiddenLightId: number | null = null;
 	private highlightIds = new Set<number>();
 	private targetId: number | null = null;
 	private styleFailed = false;
@@ -828,10 +829,23 @@ export class MapView {
 		this.setData("ol-lights", []);
 	}
 
-	/** Creates/updates the light markers. */
+	/** Hides the marker of a light (the one an admin is moving: its old place). */
+	hideLight(lightId: number | null): void {
+		this.hiddenLightId = lightId;
+	}
+
+	/** Draws the light markers: exactly these lights (a deleted one disappears). */
 	updateLights(lights: Iterable<Light>, colorOf: (light: Light) => LightColor): void {
-		for (const light of lights) {
-			const p = light.approachBearing >= 0 ? destination(light, (light.approachBearing + 180) % 360, MARKER_OFFSET_M) : light;
+		const all = [...lights].filter((light) => light.id !== this.hiddenLightId);
+		// Lights at the same point (the approaches of one OSM signal node) are drawn a few
+		// meters before it, on their approach road; a light alone stays where it is
+		const shared = new Map<string, number>();
+		const key = (light: Light) => `${light.lat.toFixed(5)},${light.lon.toFixed(5)}`;
+		for (const light of all) shared.set(key(light), (shared.get(key(light)) ?? 0) + 1);
+		this.lights.clear();
+		for (const light of all) {
+			const apart = light.approachBearing >= 0 && (shared.get(key(light)) ?? 0) > 1;
+			const p = apart ? destination(light, (light.approachBearing + 180) % 360, MARKER_OFFSET_M) : light;
 			const isTarget = light.id === this.targetId;
 			const highlighted = this.highlightIds.has(light.id);
 			this.lights.set(light.id, {

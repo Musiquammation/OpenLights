@@ -310,11 +310,6 @@ def run_import(db: Database, cfg: Config) -> tuple[int, int]:
 	data = download(cfg)
 	result = import_data(db, cfg, data)
 	del data
-	try:
-		speed = download(cfg, query=speed_roads_query(cfg.osm_import_bbox, cfg.osm_import_area, cfg.osm_motorway_bbox), what="speed limits")
-		import_speed_roads(db, speed)
-	except Exception as error:  # the lights are imported: the speed limits of the last import stay
-		log.error("speed limits import failed: %s", error)
 	db.set_meta("imported_area", cfg.osm_import_area or ",".join(map(str, cfg.osm_import_bbox)))
 	db.set_meta("import_version", str(IMPORT_VERSION))
 	return result
@@ -363,103 +358,10 @@ def start_import(db: Database, cfg: Config) -> tuple[threading.Thread, threading
 	return thread, stop
 
 
-# ---------------------------------------------------------------- speed limits
-
-
-# Roads imported in the motorway box (around the import area): the motorways that pass
-# near the area without entering it, with their slip roads
-MOTORWAY_CLASSES = ("motorway", "motorway_link")
-
-
-def speed_roads_query(bbox: tuple[float, float, float, float], area: str = "", motorway_bbox: tuple[float, float, float, float] | None = None) -> str:
-	"""Every drivable way of the import area, and the motorways of `motorway_bbox`, with
-	their tags and geometry."""
-	zone, where = _area_filter(bbox, area)
-	classes = "|".join(sorted(DRIVABLE))
-	selection = f'way["highway"~"^({classes})$"]{where};'
-	if motorway_bbox:
-		s, w, n, e = motorway_bbox
-		selection += f'\nway["highway"~"^({"|".join(MOTORWAY_CLASSES)})$"]({s},{w},{n},{e});'
-	return f"""
-[out:json][timeout:180];
-{zone}
-(
-{selection}
-);
-out tags geom qt;
-"""
-
-
-# (osm way id, points, oneway, forward km/h, backward km/h, highway)
-SpeedRoad = tuple[int, list[Point], int, int, int, str]
-
-
-def extract_speed_roads(data: dict) -> list[SpeedRoad]:
-	"""The drivable ways of an Overpass answer, with their speed limits. Ways without known
-	limit are kept: the client must know the driver is on them, not on the road next to them.
-	The points come from `out geom` (geometry) or from the nodes (`out body`)."""
-	nodes: dict[int, Point] = {}
-	for element in data.get("elements", []):
-		if element["type"] == "node":
-			nodes[element["id"]] = (element["lat"], element["lon"])
-	roads = []
-	for element in data.get("elements", []):
-		tags = element.get("tags", {})
-		if element["type"] != "way" or tags.get("highway") not in DRIVABLE or tags.get("area") == "yes":
-			continue
-		if "geometry" in element:
-			points = [(round(p["lat"], 6), round(p["lon"], 6)) for p in element["geometry"] if p]
-		else:
-			points = [nodes[ref] for ref in element.get("nodes", []) if ref in nodes]
-		if len(points) < 2:
-			continue
-		forward, backward = speed_limits(tags)
-		roads.append((element["id"], points, oneway_of(tags), forward, backward, tags["highway"]))
-	return roads
-
-
-def import_speed_roads(db: Database, data: dict) -> int:
-	"""Replaces the stored speed limits by those of an Overpass answer; returns the road count."""
-	roads = extract_speed_roads(data)
-	db.replace_speed_roads(roads)
-	known = sum(1 for road in roads if road[3] or road[4])
-	log.info("imported %d roads, %d with a known speed limit", len(roads), known)
-	return len(roads)
-
-
 # ---------------------------------------------------------------- roads (admin light placement)
 
 # A light placed by an admin snaps on a road at most this far (meters)
 MAX_SNAP_M = 40.0
-
-
-def roads_query(box: tuple[float, float, float, float]) -> str:
-	s, w, n, e = box
-	return f"""
-[out:json][timeout:60];
-way["highway"]({s},{w},{n},{e})->.ways;
-(.ways; node(w.ways););
-out body;
-"""
-
-
-def download_roads(cfg: Config, box: tuple[float, float, float, float], attempts: int = 2) -> dict:
-	"""The ways (with their nodes) of a small box, from the first Overpass mirror that answers."""
-	body = urllib.parse.urlencode({"data": roads_query(box)}).encode()
-	errors = []
-	for attempt in range(attempts):
-		for url in [u.strip() for u in cfg.overpass_url.split(",") if u.strip()]:
-			request = urllib.request.Request(url, data=body, headers={"User-Agent": "OpenLights-importer/0.1"})
-			log.info("downloading the roads of %s from %s (attempt %d)", box, url, attempt + 1)
-			try:
-				with urllib.request.urlopen(request, timeout=30) as response:
-					return json.load(response)
-			except Exception as error:  # busy mirrors: 429/502/504, empty answers
-				log.warning("overpass %s failed: %s", url, error)
-				errors.append(f"{url}: {error}")
-		if attempt + 1 < attempts:
-			time.sleep(2)
-	raise RuntimeError("every Overpass mirror failed: " + "; ".join(errors))
 
 
 def _parse(data: dict) -> tuple[dict[int, Point], list[dict]]:
@@ -473,22 +375,10 @@ def _parse(data: dict) -> tuple[dict[int, Point], list[dict]]:
 	return nodes, ways
 
 
-def extract_roads(data: dict) -> list[tuple[int, list[Point], int, str]]:
-	"""[(osm way id, points, oneway, name)] of the drivable ways of an Overpass answer."""
-	nodes, ways = _parse(data)
-	roads = []
-	for way in ways:
-		points = [nodes[ref] for ref in way.get("nodes", []) if ref in nodes]
-		if len(points) >= 2:
-			tags = way.get("tags", {})
-			roads.append((way["id"], points, oneway_of(tags), tags.get("name", "") or tags.get("ref", "")))
-	return roads
-
-
 def place_light(
 	data: dict, lat: float, lon: float, approach_bearing: float, way_id: int = 0, max_snap: float = MAX_SNAP_M
 ) -> tuple[float, float, float, list[Point], dict] | None:
-	"""Snaps a light on a road of an Overpass answer: the way `way_id` (any way when 0 or
+	"""Snaps a light on a road of an Overpass answer (the stored roads, see roads.as_overpass): the way `way_id` (any way when 0 or
 	absent), the nearest segment. Of the directions the traffic may drive there, keeps the
 	one closest to `approach_bearing`. Returns (lat, lon, approach bearing, approach path, road)
 	or None when no road is within `max_snap` meters."""

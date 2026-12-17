@@ -214,7 +214,7 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 	font-size: 14px;
 	box-shadow: var(--shadow);
 }
-.strip.admin { background: var(--admin); }
+.strip.admin { background: var(--admin); flex-wrap: wrap; }
 .strip button.strong { background: white; color: var(--admin); }
 .strip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .strip button.plain { color: white; background: rgb(255 255 255 / 0.14); }
@@ -776,6 +776,9 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 .btn.admin { background: var(--admin); border-color: var(--admin); color: white; }
 .note.admin-note { color: var(--admin); }
 .note.error { color: var(--red); }
+.reviews h4 { display: flex; align-items: center; justify-content: space-between; margin: 14px 0 4px; }
+.reviews .grow { flex: 1; font-size: 13px; }
+.reviews .note.change { margin: 2px 0; font-size: 12px; }
 
 /* light being placed by an admin */
 .edit-light-icon { cursor: grab; }

@@ -4,14 +4,14 @@
 
 import { clock } from "@/client/app/clock";
 import { Geocoder, type Place } from "@/client/app/geocoding";
-import { destination, haversine, projectOnPolyline, type LatLon } from "@/client/app/geo";
+import { haversine, projectOnPolyline, type LatLon } from "@/client/app/geo";
 import { MapView } from "@/client/app/map/mapView";
 import { mountZoomScale } from "@/client/app/map/zoomScale";
 import { clearTiles, countTiles, downloadTiles, tilesAround } from "@/client/app/map/offlineTiles";
 import { guidance, remaining } from "@/client/app/model/guidance";
 import { predict } from "@/client/app/model/prediction";
 import { formatRange, speedRanges } from "@/client/app/model/speedAdvice";
-import { canDrive, nearestRoad, placedLight, placeOnRoad, slideTo, type Placement } from "@/client/app/model/placement";
+import { canDrive, crossingKeys, crossingsAlong, nearestRoad, nudge, placedLight, placeOnRoad, slideTo, toNextCrossing, type Placement } from "@/client/app/model/placement";
 import { SpeedLimitTracker } from "@/client/app/model/speedLimit";
 import { findRouteTargetLight, findTargetLight, hasApproachPath, PassDetector, type Target } from "@/client/app/model/targeting";
 import { approachFromLabel, eventLabel, roadDetails, roadName, EventType, OutageKind, type Light, type LightEvent } from "@/client/app/model/types";
@@ -38,8 +38,10 @@ const MANUAL_TARGET_MAX_M = 800;
 const ROUTE_TARGET_MAX_OFFSET_M = 30;
 /** localStorage key of the admin key */
 export const ADMIN_KEY_STORAGE = "openLights_adminKey";
-/** Roads loaded around the light an admin places (meters from it): its approach road fits */
-const EDIT_ROADS_M = 700;
+/** Roads shown around the light an admin places (meters from it): the cells of the speed limits */
+const EDIT_ROADS_M = 400;
+/** Zoom of the map while the admin slides the light along its road */
+const EDIT_ZOOM = 19;
 /** A tap selects a road this close (screen pixels) */
 const ROAD_TAP_PX = 28;
 /** Duration (ms) of the exit animation of a replaced speed limit sign (style.css) */
@@ -100,8 +102,10 @@ export class Controller {
 	private places: Place[] = [];
 	// Admin light placement
 	private editRoads: Road[] = [];
+	/** the points shared by two of editRoads (their crossings) */
+	private editCrossings = new Set<string>();
 	private placement: Placement | null = null;
-	/** where the light starts: my position (new light) or the light's position (move) */
+	/** where the light starts: the center of the map (new light) or the light's position (move) */
 	private editStart: LatLon | null = null;
 	private editBearing: number | null = null;
 
@@ -566,6 +570,7 @@ export class Controller {
 			admin.message = "";
 			localStorage.setItem(ADMIN_KEY_STORAGE, admin.key);
 			if (!silent) this.toast("Admin mode on", "ok");
+			void this.loadReviews();
 		} catch (error) {
 			admin.verified = false;
 			const status = (error as { status?: number }).status;
@@ -579,44 +584,104 @@ export class Controller {
 
 	forgetAdmin(): void {
 		if (this.ui.edit.active) this.cancelEdit();
-		this.ui.admin = { key: "", verified: false, checking: false, message: "" };
+		this.ui.admin = { key: "", verified: false, checking: false, message: "", reviews: null };
 		localStorage.removeItem(ADMIN_KEY_STORAGE);
 		if (this.deps.api) this.deps.api.adminKey = "";
 	}
 
-	/** Starts placing a light: a new one at my position (null), or an existing one. */
+	/** The lights to check (their road changed in OpenStreetMap), for the settings panel. */
+	async loadReviews(): Promise<void> {
+		const api = this.deps.api;
+		if (!api || !this.ui.admin.verified) return;
+		try {
+			const reviews = await api.adminReviews();
+			this.ui.admin.reviews = {
+				lights: reviews.lights,
+				roadCells: reviews.roadCells,
+				roads: reviews.roads,
+				changes: reviews.changes.slice(0, 20).map((c) => ({
+					text: `${new Date(c.dateMs).toLocaleDateString()} · ${c.name || "way " + c.osmWayId} ${c.kind}${c.lightIds.length ? " · lights " + c.lightIds.map((id) => "#" + id).join(", ") : ""}`,
+				})),
+				error: "",
+			};
+		} catch (error) {
+			this.ui.admin.reviews = { lights: [], changes: [], roadCells: 0, roads: 0, error: (error as Error).message };
+		}
+	}
+
+	/** Shows a light to check on the map, with its sheet. */
+	async showReview(lightId: number, position: LatLon): Promise<void> {
+		this.ui.panel = null;
+		this.settings.followPosition = false;
+		this.map.showPoint(position, 18);
+		const api = this.deps.api;
+		if (!this.store.lights.get(lightId) && api) {
+			try {
+				await this.store.merge(await api.queryLights({ circle: { center: position, radiusM: 100 } }), clock.now());
+			} catch {
+				// offline: the map shows the place, the sheet needs the light
+			}
+		}
+		if (!this.store.lights.get(lightId)) return;
+		this.refreshMap();
+		this.fillDetail(lightId);
+		this.ui.panel = "light";
+	}
+
+	/** The light was checked: it leaves the list without moving. */
+	async reviewChecked(lightId: number): Promise<void> {
+		const api = this.deps.api;
+		if (!api) return;
+		try {
+			await api.adminLightChecked(lightId);
+			this.toast(`Light #${lightId} checked`, "ok");
+		} catch (error) {
+			this.toast(`Not saved: ${(error as Error).message}`, "error");
+		}
+		await this.loadReviews();
+	}
+
+	/** Starts placing a light: a new one at the center of the map (null), or an existing one. */
 	async startEdit(lightId: number | null): Promise<void> {
 		const api = this.deps.api;
 		if (!api || !this.ui.admin.verified) return;
 		const light = lightId !== null ? this.store.lights.get(lightId) : undefined;
 		if (lightId !== null && !light) return;
 		const mapCenter = this.map.getCenter();
-		const start: LatLon = light ?? (this.lastFix ? { lat: this.lastFix.lat, lon: this.lastFix.lon } : mapCenter);
+		// A new light starts where the map looks (not at my position)
+		const start: LatLon = light ?? mapCenter;
 		this.cancelEdit();
 		this.editStart = start;
-		this.editBearing = light ? (light.approachBearing >= 0 ? light.approachBearing : null) : (this.lastFix?.heading ?? null);
+		this.editBearing = light && light.approachBearing >= 0 ? light.approachBearing : null;
 		this.ui.panel = null;
-		this.ui.edit = { active: true, lightId, step: "loading", roadName: "", canFlip: false };
+		this.ui.edit = { active: true, lightId, step: "road", roadName: "", canFlip: false, toCrossingM: null };
 		this.settings.followPosition = false;
 		this.map.showPoint(start, 17);
 		this.map.setEditLight(start, this.editBearing ?? 0);
-		const sw = destination(destination(start, 180, EDIT_ROADS_M), 270, EDIT_ROADS_M);
-		const ne = destination(destination(start, 0, EDIT_ROADS_M), 90, EDIT_ROADS_M);
-		try {
-			const roads = await api.adminRoads({ southWest: sw, northEast: ne });
-			if (!this.ui.edit.active || this.editStart !== start) return;
-			this.editRoads = roads;
-			this.map.setRoads(roads);
-			this.ui.edit.step = "road";
-			// A moved light starts on its own road
-			const own = light ? nearestRoad(roads, light, 15) : null;
-			if (own) this.selectRoad(own, light!);
-			else this.toast(roads.length ? "Tap the road of the light" : "No road around here", roads.length ? "info" : "error");
-		} catch (error) {
-			if (!this.ui.edit.active || this.editStart !== start) return;
-			this.toast(`Roads unavailable: ${(error as Error).message}`, "error");
+		// Its old place disappears while it moves
+		this.map.hideLight(lightId);
+		this.refreshMap();
+		// The roads of the speed limits: on the device already when the admin drove there,
+		// downloaded once otherwise (the server keeps them, and places the light on them)
+		const missing = await this.speedRoads.ensureArea(start, EDIT_ROADS_M, clock.now(), (count) => {
+			if (count) this.ui.edit.step = "loading";
+		});
+		if (!this.ui.edit.active || this.editStart !== start) return;
+		const roads = [...this.speedRoads.near(start, EDIT_ROADS_M)];
+		if (roads.length === 0) {
+			this.toast(missing.length ? "Roads unavailable: the server did not send them, try again" : "No road around here", "error");
 			this.cancelEdit();
+			return;
 		}
+		if (missing.length) this.toast("Some roads around are missing: the server did not send them", "error");
+		this.editRoads = roads;
+		this.editCrossings = crossingKeys(roads);
+		this.map.setRoads(roads);
+		this.ui.edit.step = "road";
+		// A moved light starts on its own road
+		const own = light ? (roads.find((road) => road.osmWayId === light.road?.osmWayId) ?? nearestRoad(roads, light, 15)) : null;
+		if (own) this.selectRoad(own, light!);
+		else this.toast("Tap the road of the light", "info");
 	}
 
 	private editPickRoad(p: LatLon): void {
@@ -632,22 +697,39 @@ export class Controller {
 
 	private selectRoad(road: Road, from: LatLon): void {
 		const bearing = this.placement ? placedLight(this.placement).bearing : this.editBearing;
-		this.placement = placeOnRoad(road, from, bearing);
+		const first = this.placement === null;
+		this.placement = placeOnRoad(road, from, bearing, crossingsAlong(road, this.editCrossings));
 		this.ui.edit.step = "drag";
 		this.ui.edit.roadName = road.name;
 		this.ui.edit.canFlip = road.oneway === 0;
 		this.map.setRoads(this.editRoads, this.editRoads.indexOf(road));
 		this.showPlacement();
+		// Close enough to place it to the meter
+		if (first) this.map.showPoint(placedLight(this.placement).position, EDIT_ZOOM);
 	}
 
 	private showPlacement(): void {
 		if (!this.placement) return;
 		const { position, bearing } = placedLight(this.placement);
+		this.showCrossingDistance();
 		this.map.setEditLight(position, bearing, (to) => {
 			if (!this.placement) return { position: to, bearing: 0 };
 			this.placement = slideTo(this.placement, to);
+			this.showCrossingDistance();
 			return placedLight(this.placement);
 		});
+	}
+
+	private showCrossingDistance(): void {
+		const distance = this.placement ? toNextCrossing(this.placement) : null;
+		this.ui.edit.toCrossingM = distance === null ? null : Math.round(distance);
+	}
+
+	/** Moves the light `meters` along its road, towards the traffic's next crossing (negative: back). */
+	nudgeEdit(meters: number): void {
+		if (!this.placement || this.ui.edit.step !== "drag") return;
+		this.placement = nudge(this.placement, meters);
+		this.showPlacement();
 	}
 
 	/** The light faces the traffic of the other direction (two-way road). */
@@ -673,6 +755,7 @@ export class Controller {
 			this.toast(lightId === null ? `Light #${id} created` : `Light #${id} moved`, "ok");
 			this.cancelEdit();
 			this.refreshMap();
+			if (this.ui.admin.reviews?.lights.some((review) => review.lightId === id)) void this.loadReviews();
 		} catch (error) {
 			this.toast(`Not saved: ${(error as Error).message}`, "error");
 			if (this.ui.edit.active) this.ui.edit.step = "drag";
@@ -701,12 +784,15 @@ export class Controller {
 	}
 
 	cancelEdit(): void {
-		this.ui.edit = { active: false, lightId: null, step: "loading", roadName: "", canFlip: false };
+		this.ui.edit = { active: false, lightId: null, step: "loading", roadName: "", canFlip: false, toCrossingM: null };
 		this.editRoads = [];
+		this.editCrossings = new Set();
+		this.map.hideLight(null);
 		this.placement = null;
 		this.editStart = null;
 		this.map.setRoads(null);
 		this.map.setEditLight(null);
+		this.refreshMap(); // a light that was being moved shows again
 	}
 
 	private refreshMap(): void {
@@ -1106,6 +1192,10 @@ export function createActions(c: Controller) {
 		moveLight: (id: number) => c.startEdit(id),
 		deleteLight: (id: number) => c.deleteLight(id),
 		flipEdit: () => c.flipEdit(),
+		nudgeEdit: (meters: number) => c.nudgeEdit(meters),
+		showReview: (id: number, lat: number, lon: number) => c.showReview(id, { lat, lon }),
+		reviewChecked: (id: number) => c.reviewChecked(id),
+		loadReviews: () => c.loadReviews(),
 		saveEdit: () => c.saveEdit(),
 		cancelEdit: () => c.cancelEdit(),
 		copyUserId: () => navigator.clipboard?.writeText(c.ui.userId).then(() => c.toast("User id copied", "ok")),
