@@ -4,10 +4,11 @@
 
 import { clock } from "@/client/app/clock";
 import { Geocoder, type Place } from "@/client/app/geocoding";
-import { destination, haversine, polylineLength, projectOnPolyline, slicePolyline, type LatLon } from "@/client/app/geo";
+import { destination, haversine, projectOnPolyline, type LatLon } from "@/client/app/geo";
 import { MapView } from "@/client/app/map/mapView";
 import { mountZoomScale } from "@/client/app/map/zoomScale";
 import { clearTiles, countTiles, downloadTiles, tilesAround } from "@/client/app/map/offlineTiles";
+import { guidance, remaining } from "@/client/app/model/guidance";
 import { predict } from "@/client/app/model/prediction";
 import { formatRange, speedRanges } from "@/client/app/model/speedAdvice";
 import { canDrive, nearestRoad, placedLight, placeOnRoad, slideTo, type Placement } from "@/client/app/model/placement";
@@ -18,7 +19,7 @@ import type { Api, Road } from "@/client/app/net/api";
 import { options, parseLatLon } from "@/client/app/options";
 import { DotsGpsProvider } from "@/client/app/providers/gps-providers";
 import type { GpsFix, GpsProvider } from "@/client/app/providers/GpsProvider";
-import type { RoutingProvider, TravelMode } from "@/client/app/providers/RoutingProvider";
+import type { Route, RoutingProvider, TravelMode } from "@/client/app/providers/RoutingProvider";
 import { deleteAllDeviceData, storageEstimate, type Database } from "@/client/app/storage/db";
 import { saveSettings, type Settings } from "@/client/app/storage/settings";
 import { Fetcher, planFetches, planViewFetch, type FetchPlan, type ViewBounds } from "@/client/app/sync/fetcher";
@@ -26,7 +27,7 @@ import { LightStore } from "@/client/app/sync/lightStore";
 import { Outbox } from "@/client/app/sync/outbox";
 import { SpeedRoadStore } from "@/client/app/sync/speedRoads";
 import { listTrips, TripRecorder } from "@/client/app/trips";
-import type { Mode, PanelName, UiState } from "@/client/app/ui/state";
+import { idleNav, type Mode, type PanelName, type UiState } from "@/client/app/ui/state";
 import { shortId } from "@/client/app/userId";
 
 const REFRESH_MS = 500;
@@ -81,6 +82,7 @@ export class Controller {
 	map!: MapView;
 	private passDetector = new PassDetector();
 	private route: LatLon[] | null = null;
+	private routeInfo: Route | null = null;
 	private destination: LatLon | null = null;
 	/** the route options of the current route (JSON): a change computes it again */
 	private routedWith = "";
@@ -129,9 +131,9 @@ export class Controller {
 				}
 			},
 			topInset: () => {
-				// The search bar and the strips under it (hidden ones measure 0)
+				// The search bar or the navigation banner, and the strips under them (hidden ones measure 0)
 				let bottom = 0;
-				for (const el of document.querySelectorAll(".top > .search, .top > .strip")) {
+				for (const el of document.querySelectorAll(".top > .search, .top > .strip, .top > .guide")) {
 					const rect = el.getBoundingClientRect();
 					if (rect.height) bottom = Math.max(bottom, rect.bottom);
 				}
@@ -712,9 +714,15 @@ export class Controller {
 			const route = await this.deps.routing.route([from, target], routeOptions);
 			this.routedWith = JSON.stringify(routeOptions);
 			this.route = route.points;
+			this.routeInfo = route;
 			this.destination = target;
 			this.ui.nav.active = true;
-			this.ui.nav.distanceKm = Math.round(route.distance / 100) / 10;
+			this.updateGuidance(from);
+			// the search bar hides while navigating: drop a search still running
+			if (this.searchTimer) clearTimeout(this.searchTimer);
+			this.searchAbort?.abort();
+			this.ui.search.open = false;
+			this.ui.search.loading = false;
 			if (label) this.ui.nav.destinationLabel = label;
 			else if (!this.ui.nav.destinationLabel) this.ui.nav.destinationLabel = "Selected point";
 			this.map.setRoute(route.points);
@@ -747,8 +755,9 @@ export class Controller {
 
 	stopNavigation(): void {
 		this.route = null;
+		this.routeInfo = null;
 		this.destination = null;
-		this.ui.nav = { active: false, picking: false, distanceKm: null, computing: false, destinationLabel: "" };
+		this.ui.nav = idleNav();
 		this.ui.search.query = "";
 		this.map.setRoute(null);
 		this.map.setDestination(null);
@@ -756,9 +765,7 @@ export class Controller {
 
 	private updateNavigation(fix: GpsFix): void {
 		if (!this.route || !this.destination) return;
-		const projection = projectOnPolyline(fix, this.route);
-		const remaining = polylineLength(slicePolyline(this.route, projection.along, Infinity));
-		this.ui.nav.distanceKm = Math.round(remaining / 100) / 10;
+		const projection = this.updateGuidance(fix);
 		if (haversine(fix, this.destination) < 25) {
 			this.toast("Destination reached", "ok");
 			this.stopNavigation();
@@ -766,6 +773,15 @@ export class Controller {
 			this.lastReroute = clock.now();
 			void this.navigateTo(this.destination);
 		}
+	}
+
+	/** Next maneuver, time and distance left, from the position projected on the route. */
+	private updateGuidance(fix: LatLon): { along: number; offset: number } {
+		const route = this.routeInfo!;
+		const projection = projectOnPolyline(fix, route.points);
+		this.ui.nav.guide = guidance(route, projection.along);
+		this.ui.nav.remaining = remaining(route, projection.along, clock.now());
+		return projection;
 	}
 
 	// ------------------------------------------------------------ destination search

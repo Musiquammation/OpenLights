@@ -15,7 +15,8 @@ import { Api } from "@/client/app/net/api";
 import { ProtoCodec } from "@/client/app/net/proto";
 import { CodeGpsProvider, DotsGpsProvider, polylineTrajectory } from "@/client/app/providers/gps-providers";
 import { ProviderRegistry } from "@/client/app/providers/registry";
-import { OsrmRoutingProvider, StraightRoutingProvider } from "@/client/app/providers/routing-providers";
+import { OsrmRoutingProvider, parseSteps, StraightRoutingProvider } from "@/client/app/providers/routing-providers";
+import { formatDistance, formatDuration, guidance, laneHint, remaining } from "@/client/app/model/guidance";
 import type { GpsFix } from "@/client/app/providers/GpsProvider";
 import { LightStore } from "@/client/app/sync/lightStore";
 import { SpeedRoadStore } from "@/client/app/sync/speedRoads";
@@ -99,6 +100,63 @@ describe("providers", () => {
 		const straight = new StraightRoutingProvider();
 		const car = await straight.route([P, to]);
 		expect((await straight.route([P, to], { mode: "bike" })).duration).toBeGreaterThan(car.duration);
+	});
+});
+
+describe("turn-by-turn guidance", () => {
+	const legs = [
+		{
+			steps: [
+				{ distance: 300, duration: 30, name: "Rue A", maneuver: { type: "depart" } },
+				{
+					distance: 100, duration: 20, name: "Rue B", maneuver: { type: "turn", modifier: "left" },
+					intersections: [{ lanes: [{ indications: ["left"], valid: true }, { indications: ["straight"], valid: false }, { indications: ["straight", "right"], valid: false }] }],
+				},
+				{ distance: 200, duration: 20, name: "", maneuver: { type: "roundabout", modifier: "right", exit: 2 } },
+				{ distance: 0, duration: 0, name: "", maneuver: { type: "arrive" } },
+			],
+		},
+	];
+	const steps = parseSteps(legs, 10);
+	const route = { points: [], distance: 610, duration: 70, steps };
+
+	it("places the maneuvers along the route", () => {
+		expect(steps.map((s) => s.along)).toEqual([10, 310, 410, 610]);
+		expect(steps[1].lanes).toHaveLength(3);
+		expect(steps[0].lanes).toBeNull();
+	});
+
+	it("tells the next maneuver, its distance, street and lanes", () => {
+		const g = guidance(route, 60)!;
+		expect(g.instruction).toBe("Turn left");
+		expect(g.street).toBe("onto Rue B");
+		expect(g.distance).toBe("250 m");
+		expect(g.lanes.map((l) => l.valid)).toEqual([true, false, false]);
+		expect(g.laneHint).toBe("Use the left lane");
+		expect(g.then?.instruction).toBe("At the roundabout, take the 2nd exit");
+		const later = guidance(route, 500)!;
+		expect(later.arrive).toBe(true);
+		expect(later.distance).toBe("100 m");
+		expect(guidance(route, 700)).toBeNull();
+	});
+
+	it("counts the time and distance left", () => {
+		expect(remaining(route, 10, 0).seconds).toBeCloseTo(70);
+		const r = remaining(route, 160, 0); // halfway through the first stretch
+		expect(r.seconds).toBeCloseTo(55);
+		expect(r.meters).toBe(450);
+		expect(r.time).toBe("1 min");
+		// a route timed again (bike on the foot profile) scales its steps
+		expect(remaining({ ...route, duration: 35 }, 160, 0).seconds).toBeCloseTo(27.5);
+	});
+
+	it("formats distances, durations and lane hints", () => {
+		expect(formatDistance(8)).toBe("Now");
+		expect(formatDistance(43)).toBe("40 m");
+		expect(formatDistance(1234)).toBe("1.2 km");
+		expect(formatDuration(3900)).toBe("1 h 05");
+		expect(laneHint([{ indications: [], valid: false }, { indications: [], valid: true }, { indications: [], valid: true }])).toBe("Use the 2 right lanes");
+		expect(laneHint([{ indications: [], valid: true }, { indications: [], valid: true }])).toBe("");
 	});
 });
 

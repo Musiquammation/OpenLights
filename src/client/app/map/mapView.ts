@@ -954,7 +954,7 @@ export class MapView {
 	/** Shows the route and the current position together. */
 	fitRoute(points: LatLon[]): void {
 		this.stopFollowing();
-		this.fit(points, { top: 90, left: 30, bottom: 230, right: 30 }, 16);
+		this.fit(points, { top: 200, left: 30, bottom: 230, right: 30 }, 16);
 	}
 
 	/** Draws a recorded trip, colored by speed. */

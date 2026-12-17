@@ -1,6 +1,7 @@
 // Reactive UI state (wrapped by Alpine.reactive in startApp). Only plain data
 // here: Leaflet objects and providers stay in the controller.
 
+import type { Guidance, Remaining } from "@/client/app/model/guidance";
 import type { Confidence, LightColor } from "@/client/app/model/prediction";
 import type { Settings } from "@/client/app/storage/settings";
 
@@ -67,6 +68,21 @@ export interface LightEditState {
 	canFlip: boolean;
 }
 
+/** GPS navigation: the next maneuver and what is left of the trip */
+export interface NavState {
+	active: boolean;
+	picking: boolean;
+	computing: boolean;
+	destinationLabel: string;
+	/** null until the position is on the route */
+	guide: Guidance | null;
+	remaining: Remaining | null;
+}
+
+export function idleNav(): NavState {
+	return { active: false, picking: false, computing: false, destinationLabel: "", guide: null, remaining: null };
+}
+
 /** The speed limit sign next to the speed (a new key replays its entrance animation) */
 export interface LimitSign {
 	key: number;
@@ -97,7 +113,7 @@ export interface UiState {
 	lightsLoaded: number;
 	target: TargetView | null;
 	manualTargetId: number | null;
-	nav: { active: boolean; picking: boolean; distanceKm: number | null; computing: boolean; destinationLabel: string };
+	nav: NavState;
 	search: {
 		query: string;
 		open: boolean;
@@ -146,7 +162,7 @@ export function createUiState(settings: Settings, userId: string, userIdShort: s
 		lightsLoaded: 0,
 		target: null,
 		manualTargetId: null,
-		nav: { active: false, picking: false, distanceKm: null, computing: false, destinationLabel: "" },
+		nav: idleNav(),
 		search: { query: "", open: false, loading: false, error: "", results: [] },
 		mapBearing: 0,
 		recording: false,

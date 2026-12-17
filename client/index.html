@@ -38,8 +38,60 @@
 
 	<!-- ============================================================ search -->
 	<header class="top">
+		<!-- navigation: next maneuver, lanes, then what is left of the trip -->
+		<template x-if="ui.nav.active">
+			<div class="guide">
+				<div class="guide-main" x-show="ui.nav.guide">
+					<div class="turn">
+						<svg class="maneuver" viewBox="0 0 48 48" x-show="ui.nav.guide && !ui.nav.guide.arrive"><path :d="ui.nav.guide ? ui.nav.guide.icon : ''"/></svg>
+						<svg class="ico pin" x-show="ui.nav.guide && ui.nav.guide.arrive"><use href="#i-pin"/></svg>
+						<span class="in" x-text="ui.nav.guide ? ui.nav.guide.distance : ''"></span>
+					</div>
+					<div class="what">
+						<b x-text="ui.nav.guide ? ui.nav.guide.instruction : ''"></b>
+						<span x-show="ui.nav.guide && ui.nav.guide.street" x-text="ui.nav.guide ? ui.nav.guide.street : ''"></span>
+					</div>
+				</div>
+				<div class="guide-main" x-show="!ui.nav.guide">
+					<div class="what"><b x-text="ui.nav.computing ? 'Computing the route…' : 'Follow the route'"></b></div>
+				</div>
+				<template x-if="ui.nav.guide && ui.nav.guide.lanes.length">
+					<div class="lanes">
+						<div class="lane-row">
+							<template x-for="(l, i) in ui.nav.guide.lanes" :key="i">
+								<svg class="lane" :class="{ valid: l.valid }" viewBox="0 0 48 48"><path :d="l.d"/></svg>
+							</template>
+						</div>
+						<span x-show="ui.nav.guide.laneHint" x-text="ui.nav.guide.laneHint"></span>
+					</div>
+				</template>
+				<template x-if="ui.nav.guide && ui.nav.guide.then">
+					<div class="then">
+						<span>Then</span>
+						<svg class="maneuver" viewBox="0 0 48 48" x-show="!ui.nav.guide.then.arrive"><path :d="ui.nav.guide.then.icon"/></svg>
+						<svg class="ico" x-show="ui.nav.guide.then.arrive"><use href="#i-pin"/></svg>
+						<span x-text="ui.nav.guide.then.instruction"></span>
+					</div>
+				</template>
+				<div class="trip-left">
+					<button class="plain mode" @click="a.setTravelMode(ui.settings.travelMode === 'car' ? 'bike' : 'car')"
+						:aria-label="ui.settings.travelMode === 'car' ? 'By car: switch to bike' : 'By bike: switch to car'"
+						:title="ui.settings.travelMode === 'car' ? 'By car (tap for bike)' : 'By bike (tap for car)'">
+						<svg class="ico"><use :href="ui.settings.travelMode === 'car' ? '#i-car' : '#i-bike'"/></svg>
+					</button>
+					<div class="figures" :title="ui.nav.destinationLabel">
+						<b x-text="ui.nav.remaining ? ui.nav.remaining.time : '–'"></b>
+						<span x-text="ui.nav.remaining ? ui.nav.remaining.distance : ''"></span>
+						<span class="arrival" x-show="ui.nav.remaining" title="Arrival time" x-text="ui.nav.remaining ? ui.nav.remaining.arrival : ''"></span>
+					</div>
+					<button class="plain end" @click="a.stopNavigation()">End</button>
+					<button class="plain" @click="a.open(ui.panel === 'menu' ? null : 'menu')" aria-label="menu"><svg class="ico"><use href="#i-menu"/></svg></button>
+				</div>
+			</div>
+		</template>
+
 		<!-- The results ignore clicks in the bar: the press focuses the input and shows them, the release must not hide them -->
-		<div class="search" :class="{ focused: ui.search.open }">
+		<div class="search" x-show="!ui.nav.active" :class="{ focused: ui.search.open }">
 			<svg class="ico"><use href="#i-search"/></svg>
 			<input type="search" placeholder="Where to?" autocomplete="off" enterkeyhint="go"
 				x-model="ui.search.query"
@@ -52,7 +104,7 @@
 			<button class="plain" @click="a.open(ui.panel === 'menu' ? null : 'menu')" aria-label="menu"><svg class="ico"><use href="#i-menu"/></svg></button>
 		</div>
 
-		<div class="results" x-show="ui.search.open" @click.outside="if (!$event.target.closest('.search')) ui.search.open = false">
+		<div class="results" x-show="ui.search.open && !ui.nav.active" @click.outside="if (!$event.target.closest('.search')) ui.search.open = false">
 			<div class="modes" role="radiogroup" aria-label="Travel mode">
 				<button role="radio" :aria-checked="ui.settings.travelMode === 'car'" :class="{ on: ui.settings.travelMode === 'car' }" @click="a.setTravelMode('car')"><svg class="ico"><use href="#i-car"/></svg>Car</button>
 				<button role="radio" :aria-checked="ui.settings.travelMode === 'bike'" :class="{ on: ui.settings.travelMode === 'bike' }" @click="a.setTravelMode('bike')"><svg class="ico"><use href="#i-bike"/></svg>Bike</button>
@@ -75,15 +127,6 @@
 		<div class="strip" x-show="ui.nav.picking">
 			<span>Tap the map to set the destination</span>
 			<button class="plain" @click="a.cancelPicking()">Cancel</button>
-		</div>
-		<div class="strip nav" x-show="ui.nav.active && !ui.search.open">
-			<button class="plain mode" @click="a.setTravelMode(ui.settings.travelMode === 'car' ? 'bike' : 'car')"
-				:aria-label="ui.settings.travelMode === 'car' ? 'By car: switch to bike' : 'By bike: switch to car'"
-				:title="ui.settings.travelMode === 'car' ? 'By car (tap for bike)' : 'By bike (tap for car)'">
-				<svg class="ico"><use :href="ui.settings.travelMode === 'car' ? '#i-car' : '#i-bike'"/></svg>
-			</button>
-			<span><b x-text="ui.nav.destinationLabel"></b> · <span x-text="ui.nav.distanceKm + ' km'"></span></span>
-			<button class="plain" @click="a.stopNavigation()">End</button>
 		</div>
 		<div class="strip admin" x-show="ui.edit.active">
 			<span x-text="ui.edit.step === 'loading' ? 'Loading the roads…'

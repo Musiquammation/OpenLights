@@ -214,12 +214,113 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 	font-size: 14px;
 	box-shadow: var(--shadow);
 }
-.strip.nav { background: var(--blue); }
 .strip.admin { background: var(--admin); }
 .strip button.strong { background: white; color: var(--admin); }
 .strip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .strip button.plain { color: white; background: rgb(255 255 255 / 0.14); }
 .strip .ico { width: 18px; height: 18px; }
+
+/* ------------------------------------------------------------ navigation banner */
+
+.guide {
+	background: var(--blue);
+	color: white;
+	border-radius: var(--r);
+	box-shadow: var(--shadow);
+	overflow: hidden;
+}
+.guide-main {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	padding: 12px 14px 10px;
+	min-height: 76px;
+}
+.guide .turn {
+	flex: none;
+	width: 64px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 2px;
+}
+.guide .turn .in {
+	font: 700 22px/1 var(--font-num);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.maneuver {
+	width: 44px;
+	height: 44px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 4.5;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+.guide .pin { width: 40px; height: 40px; }
+.guide .what { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.guide .what b { font-size: 20px; font-weight: 700; line-height: 1.15; }
+.guide .what span { font-size: 15px; opacity: 0.9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.lanes {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 6px 14px;
+	background: rgb(0 0 0 / 0.18);
+	font-size: 14px;
+	font-weight: 600;
+}
+.lane-row { display: flex; flex: none; }
+.lane {
+	width: 34px;
+	height: 34px;
+	padding: 2px;
+	fill: none;
+	stroke: rgb(255 255 255 / 0.35);
+	stroke-width: 4.5;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	border-right: 2px dashed rgb(255 255 255 / 0.35);
+}
+.lane:last-child { border-right: 0; }
+.lane.valid { stroke: white; }
+
+.guide .then {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 14px;
+	background: rgb(0 0 0 / 0.28);
+	font-size: 14px;
+	font-weight: 600;
+}
+.guide .then .maneuver, .guide .then .ico { width: 22px; height: 22px; }
+.guide .then .maneuver { stroke-width: 5; }
+
+.trip-left {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 6px 6px 6px 14px;
+	background: var(--paper);
+	color: var(--ink);
+}
+.trip-left .figures {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	white-space: nowrap;
+	overflow: hidden;
+	font-variant-numeric: tabular-nums;
+}
+.trip-left b { font: 700 22px/1 var(--font-num); color: var(--green); }
+.trip-left span { font-size: 15px; color: var(--muted); }
+.trip-left .arrival::before { content: "⚑ "; }
+.trip-left button.end { color: var(--red); }
 
 /* ------------------------------------------------------------ map side buttons */
 
