@@ -6,9 +6,10 @@
 	                   and prints the path of the file
 	upload <file>      OVERWRITES the server database with <file>
 
-The server is SERVER_URL of .env.prod (the production), or the environment variable
-OPENLIGHTS_URL. The key is ADMIN_KEY in the SERVER section of .env, or the environment
-variable ADMIN_KEY. Only the standard library: runs with any python3.
+Needs .env.prod (the production), and stops without it: the server is its SERVER_URL (or the
+environment variable OPENLIGHTS_URL), the key its ADMIN_KEY in the SERVER section (or the
+environment variable ADMIN_KEY), the same value as the Northflank secret. The ADMIN_KEY of .env
+only serves the local server. Only the standard library: runs with any python3.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+PROD_ENV = ROOT / ".env.prod"
 
 
 def env_value(path: Path, key: str) -> str:
@@ -33,17 +35,23 @@ def env_value(path: Path, key: str) -> str:
 	return ""
 
 
+def prod_value(key: str) -> str:
+	if not PROD_ENV.exists():
+		sys.exit("[admin] .env.prod is missing (copy .env.example, set SERVER_URL and ADMIN_KEY)")
+	return env_value(PROD_ENV, key)
+
+
 def server_url() -> str:
-	url = os.environ.get("OPENLIGHTS_URL") or env_value(ROOT / ".env.prod", "SERVER_URL")
+	url = os.environ.get("OPENLIGHTS_URL") or prod_value("SERVER_URL")
 	if not url:
 		sys.exit("[admin] no server: set SERVER_URL in .env.prod (or OPENLIGHTS_URL)")
 	return url.rstrip("/")
 
 
 def admin_key() -> str:
-	key = os.environ.get("ADMIN_KEY") or env_value(ROOT / ".env", "ADMIN_KEY")
+	key = os.environ.get("ADMIN_KEY") or prod_value("ADMIN_KEY")
 	if not key:
-		sys.exit("[admin] no key: set ADMIN_KEY in the SERVER section of .env")
+		sys.exit("[admin] no key: set ADMIN_KEY in the SERVER section of .env.prod (the Northflank secret)")
 	return key
 
 

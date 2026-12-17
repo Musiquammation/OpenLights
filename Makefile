@@ -8,14 +8,14 @@
 #   make check                   every test section
 #   make check -- -last          make check last
 #   make check -- -section 3     make check section 3
-#   make android build
+#   make android build           APK with .env.prod; make android build debug: with .env (debug options)
 #   make gh-pages                builds the browser version (.env.prod) and pushes it
 #                                to the gh-pages branch (GitHub Pages)
 #   make prod                    deploys master on Northflank (branch prod) and keeps the
 #                                production database (scripts/prod.sh), then runs
 #                                make gh-pages; make prod -- -nodb; make prod -- -db <file>
 #                                (restores <file>, needed when the production lost its lights)
-#   make admin -- download       admin commands of the production server (scripts/admin.py):
+#   make admin -- download       admin commands of the production server (scripts/admin.py, .env.prod):
 #                                status | version | download [file] | upload <file>
 #   make test                    the draft experiment (draft/test.py), in its own
 #                                venv draft/.venv (matplotlib, rich), created if missing

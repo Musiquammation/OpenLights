@@ -7,6 +7,7 @@
 #   3. asks GET /api/version every 5 s until the new server answers N
 #   4. overwrites the database of the new server with the one of step 1
 #   5. publishes the web client on GitHub Pages (scripts/gh-pages.sh, built with .env.prod)
+#   Needs .env.prod (SERVER_URL, ADMIN_KEY = the Northflank secret): stops before any commit without it.
 #   -nodb : skips steps 1 and 4 (first deployment, the running server has no admin endpoint)
 #   -db <file> : skips step 1, step 4 restores <file> (recovery of an emptied production)
 # The events sent to the production between steps 1 and 4 are lost.
@@ -32,6 +33,16 @@ admin() { python3 -I scripts/admin.py "$@"; }
 die() { echo "[prod] $*" >&2; exit 1; }
 version_file=src/server/version.py
 timeout_s=${PROD_TIMEOUT_S:-1200}
+
+# Nothing is committed nor pushed without the production env: .env.prod gives the server
+# (SERVER_URL, also the one of the GitHub Pages client) and the admin key (the Northflank secret)
+[[ -f .env.prod ]] || die ".env.prod is missing (copy .env.example, set SERVER_URL and ADMIN_KEY): nothing was deployed"
+grep -qE '^[[:space:]]*SERVER_URL[[:space:]]*=[[:space:]]*[^[:space:]]' .env.prod \
+	|| die "no SERVER_URL in .env.prod: nothing was deployed"
+if [[ $transfer_db -eq 1 || -n "$restore_file" ]] && [[ -z "${ADMIN_KEY:-}" ]]; then
+	grep -qE '^[[:space:]]*ADMIN_KEY[[:space:]]*=[[:space:]]*[^[:space:]]' .env.prod \
+		|| die "no ADMIN_KEY in .env.prod (the Northflank secret; only -nodb goes without it): nothing was deployed"
+fi
 
 [[ "$(git branch --show-current)" == master ]] || die "run it from the master branch"
 [[ -z "$(git status --porcelain)" ]] || die "commit or stash your changes first"
@@ -90,5 +101,5 @@ state=$(admin status 2>/dev/null || admin version)
 echo "[prod] server: $state"
 
 # The web client goes out once its server runs the new version
-bash scripts/gh-pages.sh .env.prod || die "the server runs version $next but GitHub Pages was not published (retry: make gh-pages)"
+bash scripts/gh-pages.sh || die "the server runs version $next but GitHub Pages was not published (retry: make gh-pages)"
 echo "[prod] done: version $next on the server and on GitHub Pages"

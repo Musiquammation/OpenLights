@@ -1,4 +1,9 @@
-"""Loads the OpenLights .env file (same section rules as scripts/env.mjs)."""
+"""Loads the OpenLights .env file (same section rules as scripts/env.mjs).
+
+An environment variable named like a SHARED or SERVER key (PORT, EVENTS_PER_LIGHT, ADMIN_KEY...)
+replaces the value of the file: in production, Northflank reads .env.example and its own
+environment variables change the settings (ADMIN_KEY is a Northflank secret).
+"""
 
 from __future__ import annotations
 
@@ -40,6 +45,27 @@ def parse_env(text: str) -> dict[str, dict]:
 	return result
 
 
+# Keys an environment variable may replace (the CLIENT ones go to the client through options.js)
+ENV_OVERRIDES = {
+	"SHARED": ("PORT", "TIME_SPEED", "MAX_INTERSECTION_RADIUS", "MAX_ROUTE_LOOKAHEAD", "MAX_AXIS_LOOKAHEAD"),
+	"SERVER": (
+		"HOST", "DB_PATH", "OSM_IMPORT_AREA", "OSM_IMPORT_BBOX", "OSM_MOTORWAY_BBOX", "OVERPASS_URL",
+		"EVENTS_PER_LIGHT", "INTERSECTION_CLUSTER_M", "TIME_ZONE", "RHYTHM_REFRESH_S",
+		"RHYTHM_HISTORY_DAYS", "ADMIN_KEY",
+	),
+}
+
+
+def apply_env_overrides(sections: dict[str, dict], environ=None) -> dict[str, dict]:
+	"""Replaces the SHARED and SERVER values by the environment variables of the same name."""
+	environ = os.environ if environ is None else environ
+	for section, keys in ENV_OVERRIDES.items():
+		for key in keys:
+			if key in environ:
+				sections[section][key] = convert_value(environ[key])
+	return sections
+
+
 @dataclass
 class Config:
 	port: int = 8020
@@ -63,8 +89,8 @@ class Config:
 	time_zone: str = "Europe/Paris"
 	rhythm_refresh_s: float = 60.0
 	rhythm_history_days: float = 60.0
-	# Key of the admin endpoints (/admin/...): empty disables them. The environment variable
-	# ADMIN_KEY (a Northflank secret in production) has precedence over the .env file
+	# Key of the admin endpoints (/admin/...): empty disables them. In production it is the
+	# environment variable ADMIN_KEY (a Northflank secret), see apply_env_overrides
 	admin_key: str = ""
 	# CLIENT values the server may need in debug mode (seeding around the start position)
 	dots_start: tuple[float, float] | None = None
@@ -84,7 +110,7 @@ def _floats(value, count: int) -> tuple[float, ...]:
 
 def load_config(env_path: str | Path | None = None) -> Config:
 	path = Path(env_path) if env_path else REPO_ROOT / ".env"
-	sections = parse_env(path.read_text(encoding="utf8")) if path.exists() else parse_env("")
+	sections = apply_env_overrides(parse_env(path.read_text(encoding="utf8")) if path.exists() else parse_env(""))
 	shared, server, client = sections["SHARED"], sections["SERVER"], sections["CLIENT"]
 	cfg = Config(raw=sections)
 	cfg.port = int(shared.get("PORT", cfg.port))
@@ -107,7 +133,7 @@ def load_config(env_path: str | Path | None = None) -> Config:
 	cfg.time_zone = str(server.get("TIME_ZONE", cfg.time_zone))
 	cfg.rhythm_refresh_s = float(server.get("RHYTHM_REFRESH_S", cfg.rhythm_refresh_s))
 	cfg.rhythm_history_days = float(server.get("RHYTHM_HISTORY_DAYS", cfg.rhythm_history_days))
-	cfg.admin_key = str(os.environ.get("ADMIN_KEY") or server.get("ADMIN_KEY", "")).strip()
+	cfg.admin_key = str(server.get("ADMIN_KEY", "")).strip()
 	if "GPS_DOTS_STARTPOS" in client:
 		cfg.dots_start = _floats(client["GPS_DOTS_STARTPOS"], 2)  # type: ignore[assignment]
 	return cfg

@@ -15,7 +15,8 @@ COPY src/server src/server
 RUN mkdir -p src/server/generated dist/data \
 	&& python -m grpc_tools.protoc -Iprotocols --python_out=src/server/generated protocols/openlights.proto
 
-# Production settings: the defaults of .env.example (HOST=0.0.0.0, PORT=8020); ADMIN_KEY comes from the environment
+# Production settings: the defaults of .env.example (HOST=0.0.0.0, PORT=8020); a Northflank environment
+# variable named like a SHARED or SERVER key replaces its value (ADMIN_KEY: Northflank secret)
 COPY .env.example .env.prod
 
 EXPOSE 8020

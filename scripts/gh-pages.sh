@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# make gh-pages [env] : builds the web client for the browser and publishes it on the
+# make gh-pages : builds the web client for the browser and publishes it on the
 # gh-pages branch of the "origin" remote (GitHub Pages).
-#   env : the env file to build with (default .env.prod; its SERVER_URL must be the
-#         production server, in https since GitHub Pages is served in https)
+# Always built with .env.prod, and stops without it (never another env file): its SERVER_URL
+# must be the production server, in https since GitHub Pages is served in https.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-env_file="${1:-.env.prod}"
-[[ -f "$env_file" ]] || { echo "$env_file is missing (copy .env.example and set SERVER_URL)" >&2; exit 1; }
+[[ $# -eq 0 ]] || { echo "gh-pages takes no argument (always built with .env.prod)" >&2; exit 1; }
+env_file=.env.prod
+[[ -f "$env_file" ]] || { echo "$env_file is missing (copy .env.example and set SERVER_URL): nothing was published" >&2; exit 1; }
 out="$PWD/dist/gh-pages"
 remote="$(git remote get-url origin)"
 # Commits of the gh-pages branch: GitHub noreply address, so no personal email is published

@@ -62,7 +62,9 @@ description: Layout, conventions and commands of the OpenLights repository (Capa
 - `dist/` (git-ignored) – `dist/client`: web build (Capacitor `webDir`), `dist/data`: server SQLite database.
 
 ## Environment files
-`.env` (dev), `.env.prod` (`make android build`), `.env.example` (versioned).
+`.env` (what runs locally), `.env.prod` (`make prod`, `make admin`, `make gh-pages`, `make android build`:
+they stop without it), `.env.example` (versioned; the production server reads it, Northflank environment
+variables replace its SHARED/SERVER values, `ADMIN_KEY` is a Northflank secret).
 Sections `# SHARED`, `# SERVER`, `# CLIENT`: the client only receives SHARED + CLIENT.
 Adding a client option: add it to the three files, then to `Options`/`DEFAULT_OPTIONS`
 in `src/client/app/options.ts`.
@@ -78,6 +80,6 @@ make cannot take `-flag` after a target: use `--` or drop the dash.
   production database over the redeploy, then publishes the web client (`make gh-pages`); `make admin -- status|version|download|upload <file>`
 - `make checklang` – tsc + python compile + proto codegen
 - `make check`, `make check -- -last`, `make check section 3`
-- `make android build` – APK in `android/app/build/outputs/apk/debug/`
+- `make android build [-- -debug]` – APK in `android/app/build/outputs/apk/debug/` (`.env.prod`; with debug: `.env` and the debug options)
 
 Always finish a change with `make checklang` and `make check`.

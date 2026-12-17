@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from server import geo
-from server.config import load_config, parse_env
+from server.config import apply_env_overrides, load_config, parse_env
 
 
 ENV = """
@@ -47,6 +47,19 @@ class ConfigTest(unittest.TestCase):
 		self.assertEqual(cfg.osm_motorway_bbox, (5, 6, 7, 8))
 		self.assertEqual(cfg.dots_start, (48.1, 2.2))
 		self.assertTrue(str(cfg.db_path).endswith("data/test.sqlite"))
+
+	def test_env_overrides(self):
+		env = apply_env_overrides(parse_env(ENV), {
+			"PORT": "9100", "EVENTS_PER_LIGHT": "12", "ADMIN_KEY": "secret",
+			"OSM_MOTORWAY_BBOX": "", "SERVER_URL": "http://ignored", "GPS_DOTS_STARTPOS": "1,1",
+		})
+		self.assertEqual(env["SHARED"]["PORT"], 9100)
+		self.assertEqual(env["SERVER"]["EVENTS_PER_LIGHT"], 12)
+		self.assertEqual(env["SERVER"]["ADMIN_KEY"], "secret")
+		self.assertEqual(env["SERVER"]["OSM_MOTORWAY_BBOX"], "")
+		# CLIENT keys are not read from the environment
+		self.assertEqual(env["CLIENT"]["SERVER_URL"], "http://x:1")
+		self.assertEqual(env["CLIENT"]["GPS_DOTS_STARTPOS"], "48.1,2.2")
 
 	def test_repository_env_files(self):
 		root = Path(__file__).resolve().parents[4]
