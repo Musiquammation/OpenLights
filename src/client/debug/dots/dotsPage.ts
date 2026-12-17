@@ -10,7 +10,7 @@ import { DOTS_CHANNEL, type DotsMessage } from "@/client/app/providers/gps-provi
 const channel = new BroadcastChannel(DOTS_CHANNEL);
 const send = (message: DotsMessage) => channel.postMessage(message);
 
-const state = Alpine.reactive({ kmh: 30, paused: false, connected: false, remainingM: 0, timeSpeed: 1, follow: true });
+const state = Alpine.reactive({ kmh: 30, paused: false, connected: false, remainingM: 0, timeSpeed: 1, follow: true, hasRoute: false });
 
 const start = parseLatLon(options.GPS_DOTS_STARTPOS);
 const map = L.map("dots-map").setView([start.lat, start.lon], 17);
@@ -29,6 +29,7 @@ channel.onmessage = (event: MessageEvent<DotsMessage>) => {
 	state.kmh = message.kmh;
 	state.paused = message.paused;
 	state.timeSpeed = message.timeSpeed;
+	state.hasRoute = message.hasRoute;
 	me.setLatLng([message.position.lat, message.position.lon]);
 	path.setLatLngs(message.path.map((p) => [p.lat, p.lon] as [number, number]));
 	state.remainingM = Math.round(message.path.reduce((total, p, i, all) => (i ? total + map.distance([all[i - 1].lat, all[i - 1].lon], [p.lat, p.lon]) : 0), 0));
@@ -45,6 +46,9 @@ Alpine.data("dots", () => ({
 	},
 	clear() {
 		send({ type: "clear" });
+	},
+	followRoute() {
+		send({ type: "followRoute" });
 	},
 	recenter() {
 		state.follow = true;

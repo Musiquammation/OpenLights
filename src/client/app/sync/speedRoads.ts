@@ -15,6 +15,8 @@ const AROUND_M = 300;
 const AHEAD_M = 600;
 /** A cell is fetched again after this long (ms) */
 const REFRESH_MS = 7 * 24 * 3600_000;
+/** An empty cell is fetched again after this long (ms): the server may have had no road yet (import) */
+const EMPTY_REFRESH_MS = 10 * 60_000;
 /** A failed cell is retried after this long (ms) */
 const RETRY_MS = 30_000;
 /** Each cell is asked with this margin (degrees, ~20 m): a road on its border is never missed */
@@ -53,7 +55,8 @@ export function cellsAround(p: LatLon, heading: number | null): string[] {
 
 export class SpeedRoadStore {
 	private roads = new Map<number, IndexedRoad>();
-	private cells = new Map<string, number>();
+	/** fetch date of each cell, and whether it had no road */
+	private cells = new Map<string, { fetchedAt: number; empty: boolean }>();
 	private failed = new Map<string, number>();
 	private pending = new Set<string>();
 
@@ -84,7 +87,7 @@ export class SpeedRoadStore {
 	}
 
 	private add(cell: SpeedCell): void {
-		this.cells.set(cell.key, cell.fetchedAt);
+		this.cells.set(cell.key, { fetchedAt: cell.fetchedAt, empty: cell.roads.length === 0 });
 		for (const road of cell.roads) {
 			const lats = road.points.map((p) => p.lat);
 			const lons = road.points.map((p) => p.lon);
@@ -98,8 +101,8 @@ export class SpeedRoadStore {
 		const keys = cellsAround(p, heading).filter((key) => {
 			if (this.pending.has(key)) return false;
 			if (now - (this.failed.get(key) ?? -Infinity) < RETRY_MS) return false;
-			const fetchedAt = this.cells.get(key);
-			return fetchedAt === undefined || now - fetchedAt > REFRESH_MS;
+			const cell = this.cells.get(key);
+			return cell === undefined || now - cell.fetchedAt > (cell.empty ? EMPTY_REFRESH_MS : REFRESH_MS);
 		});
 		await Promise.all(keys.map((key) => this.load(key, now)));
 	}

@@ -13,7 +13,7 @@ import { predict } from "@/client/app/model/prediction";
 import { formatRange, speedRanges } from "@/client/app/model/speedAdvice";
 import { canDrive, nearestRoad, placedLight, placeOnRoad, slideTo, type Placement } from "@/client/app/model/placement";
 import { SpeedLimitTracker } from "@/client/app/model/speedLimit";
-import { findTargetLight, PassDetector, type Target } from "@/client/app/model/targeting";
+import { findRouteTargetLight, findTargetLight, hasApproachPath, PassDetector, type Target } from "@/client/app/model/targeting";
 import { approachFromLabel, eventLabel, roadDetails, roadName, EventType, OutageKind, type Light, type LightEvent } from "@/client/app/model/types";
 import type { Api, Road } from "@/client/app/net/api";
 import { options, parseLatLon } from "@/client/app/options";
@@ -34,6 +34,8 @@ const REFRESH_MS = 500;
 const HEALTH_MS = 20_000;
 const REROUTE_DISTANCE_M = 60;
 const MANUAL_TARGET_MAX_M = 800;
+/** Farther from the route than this, the car left it: the next light is found along its heading. */
+const ROUTE_TARGET_MAX_OFFSET_M = 30;
 /** localStorage key of the admin key */
 export const ADMIN_KEY_STORAGE = "openLights_adminKey";
 /** Roads loaded around the light an admin places (meters from it): its approach road fits */
@@ -160,8 +162,9 @@ export class Controller {
 		// Debug mode: the MapLibre map is reachable from the console
 		if (options.DEBUG) Object.assign(window, { openlightsMap: this.map.map, openlightsView: this.map });
 
-		const cached = await this.store.loadCache();
-		await this.speedRoads.loadCache().catch(() => 0);
+		// Server data kept on the device: only when the setting allows it (an old copy would stay forever)
+		const cached = this.ui.settings.cacheServerData ? await this.store.loadCache() : 0;
+		if (this.ui.settings.cacheServerData) await this.speedRoads.loadCache().catch(() => 0);
 		this.ui.lightsLoaded = this.store.lights.size;
 		if (cached) this.toast(`${cached} lights loaded from the device`);
 		this.store.onChange(() => (this.ui.lightsLoaded = this.store.lights.size));
@@ -299,8 +302,19 @@ export class Controller {
 			if (light && haversine(fix, light) <= MANUAL_TARGET_MAX_M) return { light, distance: haversine(fix, light) };
 			this.ui.manualTargetId = null;
 		}
+		// On a motorway there is no light: only one whose approach road is known can be ahead (the end of
+		// a slip road); a light found by the heading alone belongs to the town beside the motorway
+		const onMotorway = this.limitTracker.match?.road.highway === "motorway";
+		const lights = onMotorway ? [...this.store.lights.values()].filter(hasApproachPath) : this.store.lights.values();
+		// Along a GPS route: the next light is the one of the route (the car may still turn before a light ahead)
+		if (this.route) {
+			const projection = projectOnPolyline(fix, this.route);
+			if (projection.offset <= ROUTE_TARGET_MAX_OFFSET_M) {
+				return findRouteTargetLight(this.route, projection.along, lights, this.settings.routeLookahead);
+			}
+		}
 		const maxDistance = this.route ? this.settings.routeLookahead : this.settings.axisLookahead;
-		return findTargetLight(fix, fix.heading, this.store.lights.values(), { maxDistance, currentId: this.currentTarget?.light.id });
+		return findTargetLight(fix, fix.heading, lights, { maxDistance, currentId: this.currentTarget?.light.id, knownApproachOnly: onMotorway });
 	}
 
 	/** Passing a light means it was green (unless the user may run red lights). `dateMs`: the fix that saw it. */
@@ -714,6 +728,7 @@ export class Controller {
 			const route = await this.deps.routing.route([from, target], routeOptions);
 			this.routedWith = JSON.stringify(routeOptions);
 			this.route = route.points;
+			if (this.deps.gps instanceof DotsGpsProvider) this.deps.gps.setNavRoute(route.points);
 			this.routeInfo = route;
 			this.destination = target;
 			this.ui.nav.active = true;
@@ -755,6 +770,7 @@ export class Controller {
 
 	stopNavigation(): void {
 		this.route = null;
+		if (this.deps.gps instanceof DotsGpsProvider) this.deps.gps.setNavRoute(null);
 		this.routeInfo = null;
 		this.destination = null;
 		this.ui.nav = idleNav();

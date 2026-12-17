@@ -311,7 +311,7 @@ def run_import(db: Database, cfg: Config) -> tuple[int, int]:
 	result = import_data(db, cfg, data)
 	del data
 	try:
-		speed = download(cfg, query=speed_roads_query(cfg.osm_import_bbox, cfg.osm_import_area), what="speed limits")
+		speed = download(cfg, query=speed_roads_query(cfg.osm_import_bbox, cfg.osm_import_area, cfg.osm_motorway_bbox), what="speed limits")
 		import_speed_roads(db, speed)
 	except Exception as error:  # the lights are imported: the speed limits of the last import stay
 		log.error("speed limits import failed: %s", error)
@@ -366,14 +366,26 @@ def start_import(db: Database, cfg: Config) -> tuple[threading.Thread, threading
 # ---------------------------------------------------------------- speed limits
 
 
-def speed_roads_query(bbox: tuple[float, float, float, float], area: str = "") -> str:
-	"""Every drivable way of the import area, with its tags and geometry."""
+# Roads imported in the motorway box (around the import area): the motorways that pass
+# near the area without entering it, with their slip roads
+MOTORWAY_CLASSES = ("motorway", "motorway_link")
+
+
+def speed_roads_query(bbox: tuple[float, float, float, float], area: str = "", motorway_bbox: tuple[float, float, float, float] | None = None) -> str:
+	"""Every drivable way of the import area, and the motorways of `motorway_bbox`, with
+	their tags and geometry."""
 	zone, where = _area_filter(bbox, area)
 	classes = "|".join(sorted(DRIVABLE))
+	selection = f'way["highway"~"^({classes})$"]{where};'
+	if motorway_bbox:
+		s, w, n, e = motorway_bbox
+		selection += f'\nway["highway"~"^({"|".join(MOTORWAY_CLASSES)})$"]({s},{w},{n},{e});'
 	return f"""
 [out:json][timeout:180];
 {zone}
-way["highway"~"^({classes})$"]{where};
+(
+{selection}
+);
 out tags geom qt;
 """
 

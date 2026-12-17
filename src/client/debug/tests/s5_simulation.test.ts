@@ -9,7 +9,7 @@ import { clock } from "@/client/app/clock";
 import { Geocoder } from "@/client/app/geocoding";
 import { destination, haversine } from "@/client/app/geo";
 import { SpeedLimitTracker } from "@/client/app/model/speedLimit";
-import { distanceAlongApproach, findTargetLight, PassDetector } from "@/client/app/model/targeting";
+import { distanceAlongApproach, findRouteTargetLight, findTargetLight, PassDetector } from "@/client/app/model/targeting";
 import { EventType } from "@/client/app/model/types";
 import { Api } from "@/client/app/net/api";
 import { ProtoCodec } from "@/client/app/net/proto";
@@ -67,6 +67,27 @@ describe("providers", () => {
 		vi.advanceTimersByTime(5000); // the end of the path is reached
 		expect(haversine(P, gps.last!)).toBeCloseTo(500, -1);
 		expect(gps.last!.speed).toBe(0);
+		await gps.stop();
+		vi.unstubAllGlobals();
+	});
+
+	it("dots provider drives the navigation route on request", async () => {
+		const gps = new DotsGpsProvider(P, new StraightRoutingProvider(), "about:blank");
+		vi.stubGlobal("open", () => null);
+		const starting = gps.start();
+		await vi.advanceTimersByTimeAsync(500);
+		await starting;
+		gps.handle({ type: "speed", kmh: 36 });
+		gps.handle({ type: "followRoute" }); // no route yet: nothing happens
+		vi.advanceTimersByTime(1000);
+		expect(haversine(P, gps.last!)).toBeLessThan(1);
+		// Route: 100 m east, then north
+		const corner = destination(P, 90, 100);
+		gps.setNavRoute([P, corner, destination(corner, 0, 300)]);
+		gps.handle({ type: "followRoute" });
+		vi.advanceTimersByTime(2000); // 200 m: past the corner, 100 m north
+		expect(haversine(destination(corner, 0, 100), gps.last!)).toBeLessThan(15);
+		expect(gps.last!.heading).toBeCloseTo(0, 0);
 		await gps.stop();
 		vi.unstubAllGlobals();
 	});
@@ -187,17 +208,31 @@ describe("destination search", () => {
 		const urls: string[] = [];
 		const geocoder = new Geocoder("http://geo", async (url) => {
 			urls.push(String(url));
-			return new Response(urls.length < 3 ? "[]" : JSON.stringify(answer));
+			return new Response(urls.length < 4 ? "[]" : JSON.stringify(answer));
 		});
 		const search = geocoder.search("veterinaire", { lat: 48.8073, lon: 2.438 });
-		await vi.advanceTimersByTimeAsync(3000);
+		await vi.advanceTimersByTimeAsync(4000);
 		const places = await search;
 		vi.useRealTimers();
-		expect(urls).toHaveLength(3);
-		expect(urls[0]).toContain("bounded=1");
-		expect(urls[1]).toContain("bounded=1");
-		expect(urls[2]).not.toContain("viewbox=");
+		expect(urls).toHaveLength(4);
+		for (const url of urls.slice(0, 3)) expect(url).toContain("bounded=1");
+		expect(urls[3]).not.toContain("viewbox=");
 		expect(places).toHaveLength(2);
+	});
+
+	it("keeps the nearest of many results, not the most important ones", async () => {
+		// Nominatim ranks a box by importance: the close town hall comes last of 40
+		const far = Array.from({ length: 39 }, (_, i) => ({ lat: String(48.79 + 0.02 + i * 0.001), lon: "2.43", display_name: `Mairie ${i}, Ailleurs` }));
+		const close = { lat: "48.8013", lon: "2.4318", display_name: "Mairie de Maisons-Alfort, Maisons-Alfort" };
+		const urls: string[] = [];
+		const geocoder = new Geocoder("http://geo", async (url) => {
+			urls.push(String(url));
+			return new Response(JSON.stringify([...far, close]));
+		});
+		const places = await geocoder.search("mairie", { lat: 48.7912, lon: 2.4352 });
+		expect(urls[0]).toContain("limit=40");
+		expect(places).toHaveLength(6);
+		expect(places[0].label).toBe("Mairie de Maisons-Alfort");
 	});
 
 	it("ignores short queries and spaces requests by one second", async () => {
@@ -232,10 +267,45 @@ describe("targeting", () => {
 		expect(findTargetLight(P, null, [light], { maxDistance: 500 })).toBeNull();
 	});
 
+	it("on a motorway, takes only lights whose approach road is known", () => {
+		// The light of the town ahead faces the heading, but its road is unknown
+		expect(findTargetLight(P, 90, [light], { maxDistance: 500, knownApproachOnly: true })).toBeNull();
+		const path = [destination(P, 90, 200), destination(P, 90, 100), P];
+		const onOurRoad = { ...light, id: 9, approachPath: path };
+		expect(findTargetLight(P, 90, [light, onOurRoad], { maxDistance: 500, knownApproachOnly: true })?.light.id).toBe(9);
+	});
+
 	it("prefers a light whose approach matches over an unknown one slightly closer", () => {
 		const unknown = makeLight(4, ...([destination(P, 90, 180)].map((p) => [p.lat, p.lon]).flat() as [number, number]), -1);
 		expect(findTargetLight(P, 90, [light, unknown], { maxDistance: 500 })?.light.id).toBe(1);
 		expect(findTargetLight(P, 90, [unknown], { maxDistance: 500 })?.light.id).toBe(4);
+	});
+
+	describe("along a GPS route", () => {
+		// The route goes north 200 m from P, then turns east
+		const at = (north: number, east = 0) => destination(destination(P, 0, north), 90, east);
+		const route = [at(0), at(200), at(200, 400)];
+		const lightAt = (id: number, p: ReturnType<typeof at>, approach: number) => makeLight(id, p.lat, p.lon, approach);
+
+		it("takes the light of the route, not the one straight ahead after the turn", () => {
+			const straight = lightAt(1, at(300), 0); // ahead on the heading, the route turns before it
+			const turn = lightAt(2, at(200, 150), 90); // on the route after the turn
+			const target = findRouteTargetLight(route, 50, [straight, turn], 500);
+			expect(target?.light.id).toBe(2);
+			expect(target?.distance).toBeCloseTo(300, -1);
+			// The heading alone would choose the straight light
+			expect(findTargetLight(at(50), 0, [straight, turn], { maxDistance: 500 })?.light.id).toBe(1);
+		});
+
+		it("ignores lights of the cross street and of the opposite direction, and lights passed", () => {
+			const cross = lightAt(1, at(100, 5), 270);
+			const opposite = lightAt(2, at(100, -5), 180);
+			const ours = lightAt(3, at(100, 5), 0);
+			expect(findRouteTargetLight(route, 50, [cross, opposite], 500)).toBeNull();
+			expect(findRouteTargetLight(route, 50, [cross, opposite, ours], 500)?.light.id).toBe(3);
+			expect(findRouteTargetLight(route, 130, [ours], 500)).toBeNull();
+			expect(findRouteTargetLight(route, 50, [ours], 30)).toBeNull();
+		});
 	});
 
 	describe("approach road", () => {

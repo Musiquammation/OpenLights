@@ -770,6 +770,7 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 	font-weight: 600;
 }
 .btn:active { background: var(--paper-2); }
+.btn:disabled { opacity: 0.45; cursor: default; }
 .btn.primary { background: var(--blue); border-color: var(--blue); color: white; }
 .btn.danger { color: var(--red); }
 .btn.admin { background: var(--admin); border-color: var(--admin); color: white; }

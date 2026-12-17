@@ -229,4 +229,23 @@ describe("speed limits", () => {
 		const { southWest, northEast } = cellBox("4880:162");
 		expect([...store.near({ lat: (southWest.lat + northEast.lat) / 2, lon: (southWest.lon + northEast.lon) / 2 })]).toHaveLength(1);
 	});
+
+	it("asks an empty cell again soon (roads imported later), a full one after a week", async () => {
+		const p = { lat: 48.8051, lon: 2.4374 };
+		let roads = 0;
+		let calls = 0;
+		const store = new SpeedRoadStore(async () => {
+			calls++;
+			return roads ? [road(1, p, 45, 100, 30)] : [];
+		});
+		await store.ensure(p, null, 0);
+		await store.ensure(p, null, 60_000);
+		expect(calls).toBe(1);
+		roads = 1;
+		await store.ensure(p, null, 11 * 60_000);
+		expect(calls).toBe(2);
+		expect(store.size).toBe(1);
+		await store.ensure(p, null, 3 * 24 * 3600_000);
+		expect(calls).toBe(2);
+	});
 });

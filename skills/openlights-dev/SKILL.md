@@ -71,7 +71,8 @@ in `src/client/app/options.ts`.
 make cannot take `-flag` after a target: use `--` or drop the dash.
 - `make client -- -debug` / `make client debug` – vite dev server, reloads on change
 - `make server -- -debug` – server with verbose logs and seeded events around `GPS_DOTS_STARTPOS`
-  (`import` re-imports OSM: the city `OSM_IMPORT_AREA`, or `OSM_IMPORT_BBOX` when it is empty;
+  (`import` re-imports OSM: the city `OSM_IMPORT_AREA`, or `OSM_IMPORT_BBOX` when it is empty,
+  plus the speed limits of the motorways in `OSM_MOTORWAY_BBOX`;
   the server never imports by itself)
 - `make prod [-- -nodb]` – deploys `master` to the `prod` branch (Northflank) and carries the
   production database over the redeploy, then publishes the web client (`make gh-pages`); `make admin -- status|version|download|upload <file>`

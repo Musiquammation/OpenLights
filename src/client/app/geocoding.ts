@@ -23,8 +23,14 @@ interface NominatimResult {
 }
 
 const MIN_INTERVAL_MS = 1100;
-/** search boxes around the position (half-size), widest last; then anywhere */
-const SEARCH_RADII_KM = [20, 100];
+/**
+ * Search boxes around the position (half-size), widest last; then anywhere. Nominatim ranks the
+ * results of a box by importance, not distance: in a wide box the close places are often left
+ * out, so the search starts small.
+ */
+const SEARCH_RADII_KM = [3, 15, 60];
+/** Results asked in a box (Nominatim's maximum): the nearest ones are kept. */
+const BOX_RESULTS = 40;
 
 export class Geocoder {
 	private lastRequest = 0;
@@ -32,20 +38,20 @@ export class Geocoder {
 	constructor(private readonly baseUrl: string, private readonly fetcher: typeof fetch = (...a) => fetch(...a), private readonly language = typeof navigator !== "undefined" ? navigator.language : "en") {}
 
 	/**
-	 * Searches around `near` first: inside a ~20 km box, then ~100 km, then
-	 * anywhere if nothing was found closer. Nearby results come nearest first.
+	 * Searches around `near` first: inside a ~3 km box, then ~15 km, then ~60 km,
+	 * then anywhere if nothing was found closer. Nearby results come nearest first.
 	 */
 	async search(query: string, near: LatLon | null, signal?: AbortSignal, limit = 6): Promise<Place[]> {
 		const q = query.trim();
 		if (q.length < 3) return [];
 		const radiiKm = near ? [...SEARCH_RADII_KM, null] : [null];
 		for (const radiusKm of radiiKm) {
-			const results = await this.request(q, near, radiusKm, limit, signal);
+			const results = await this.request(q, near, radiusKm, radiusKm === null ? limit : BOX_RESULTS, signal);
 			if (signal?.aborted) return [];
 			if (results.length === 0) continue;
 			const places = results.map((r) => toPlace(r, near));
 			if (radiusKm !== null) places.sort((a, b) => a.distance! - b.distance!);
-			return places;
+			return places.slice(0, limit);
 		}
 		return [];
 	}

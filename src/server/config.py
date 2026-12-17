@@ -49,6 +49,9 @@ class Config:
 	osm_import_bbox: tuple[float, float, float, float] = (48.845, 2.330, 48.870, 2.370)
 	# Name of an administrative area (e.g. a city); when set, it replaces the bbox
 	osm_import_area: str = ""
+	# Box south,west,north,east whose motorways (and slip roads) get their speed limits too:
+	# those passing near the import area without entering it (None: none)
+	osm_motorway_bbox: tuple[float, float, float, float] | None = None
 	overpass_url: str = "https://overpass-api.de/api/interpreter"
 	events_per_light: int = 60
 	intersection_cluster_m: float = 35.0
@@ -96,6 +99,8 @@ def load_config(env_path: str | Path | None = None) -> Config:
 	if "OSM_IMPORT_BBOX" in server:
 		cfg.osm_import_bbox = _floats(server["OSM_IMPORT_BBOX"], 4)  # type: ignore[assignment]
 	cfg.osm_import_area = str(server.get("OSM_IMPORT_AREA", "")).strip()
+	if str(server.get("OSM_MOTORWAY_BBOX", "")).strip():
+		cfg.osm_motorway_bbox = _floats(server["OSM_MOTORWAY_BBOX"], 4)  # type: ignore[assignment]
 	cfg.overpass_url = str(server.get("OVERPASS_URL", cfg.overpass_url))
 	cfg.events_per_light = int(server.get("EVENTS_PER_LIGHT", cfg.events_per_light))
 	cfg.intersection_cluster_m = float(server.get("INTERSECTION_CLUSTER_M", cfg.intersection_cluster_m))

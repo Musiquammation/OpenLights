@@ -62,6 +62,9 @@ class ImportTest(unittest.TestCase):
 		self.assertIn("residential", query)
 		self.assertIn("geom", query)
 		self.assertIn("(1,2,3,4)", speed_roads_query((1, 2, 3, 4)))
+		with_motorways = speed_roads_query((1, 2, 3, 4), "Maisons-Alfort", (5, 6, 7, 8))
+		self.assertIn('way["highway"~"^(motorway|motorway_link)$"](5,6,7,8);', with_motorways)
+		self.assertIn("(area.zone)", with_motorways)
 
 	def test_speed_roads(self):
 		roads = {road[0]: road for road in extract_speed_roads(OVERPASS)}

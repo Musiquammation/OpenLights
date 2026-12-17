@@ -6,7 +6,7 @@
 
 import { Geolocation, type Position } from "@capacitor/geolocation";
 import { clock } from "@/client/app/clock";
-import { bearing, haversine, kmhToMs, pointAlong, polylineLength, type LatLon } from "@/client/app/geo";
+import { bearing, haversine, kmhToMs, pointAlong, polylineLength, projectOnPolyline, slicePolyline, type LatLon } from "@/client/app/geo";
 import { GpsProvider, type GpsFix } from "@/client/app/providers/GpsProvider";
 import type { RoutingProvider } from "@/client/app/providers/RoutingProvider";
 
@@ -138,7 +138,9 @@ export type DotsMessage =
 	| { type: "speed"; kmh: number }
 	| { type: "clear" }
 	| { type: "pause"; paused: boolean }
-	| { type: "state"; position: LatLon; heading: number | null; kmh: number; paused: boolean; path: LatLon[]; timeSpeed: number };
+	/** drive along the app's navigation route */
+	| { type: "followRoute" }
+	| { type: "state"; position: LatLon; heading: number | null; kmh: number; paused: boolean; path: LatLon[]; timeSpeed: number; hasRoute: boolean };
 
 export class DotsGpsProvider extends GpsProvider {
 	readonly name = "dots";
@@ -152,6 +154,8 @@ export class DotsGpsProvider extends GpsProvider {
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private channel: BroadcastChannel | null = null;
 	private routing: Promise<void> = Promise.resolve();
+	/** Route of the app's navigation (null: none), driven on request from the simulator tab */
+	private navRoute: LatLon[] | null = null;
 	/** True when the browser blocked the simulator popup: the UI then shows a button. */
 	popupBlocked = false;
 
@@ -225,7 +229,25 @@ export class DotsGpsProvider extends GpsProvider {
 			case "click":
 				this.addTarget({ lat: message.lat, lon: message.lon });
 				break;
+			case "followRoute":
+				this.followRoute();
+				break;
 		}
+	}
+
+	/** The app's navigation route (null when it stops): the simulator tab can drive along it. */
+	setNavRoute(points: LatLon[] | null): void {
+		this.navRoute = points && points.length >= 2 ? points : null;
+		this.broadcast();
+	}
+
+	/** Replaces the path with the rest of the navigation route, from the position. */
+	followRoute(): void {
+		if (!this.navRoute) return;
+		const along = projectOnPolyline(this.position, this.navRoute).along;
+		const rest = slicePolyline(this.navRoute, along, polylineLength(this.navRoute) - along);
+		this.path = [{ ...this.position }, ...rest];
+		this.broadcast();
 	}
 
 	/** Appends a street-following route from the end of the current path to `target`. */
@@ -279,6 +301,7 @@ export class DotsGpsProvider extends GpsProvider {
 			paused: this.paused,
 			path: this.path,
 			timeSpeed: clock.speed,
+			hasRoute: this.navRoute !== null,
 		} satisfies DotsMessage);
 	}
 }

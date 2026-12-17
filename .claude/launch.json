@@ -28,6 +28,16 @@
 			"port": 8020
 		},
 		{
+			"name": "server-import-debug",
+			"runtimeExecutable": "make",
+			"runtimeArgs": [
+				"server",
+				"import",
+				"debug"
+			],
+			"port": 8020
+		},
+		{
 			"name": "client",
 			"runtimeExecutable": "make",
 			"runtimeArgs": [

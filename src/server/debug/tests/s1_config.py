@@ -18,6 +18,7 @@ MAX_INTERSECTION_RADIUS=250
 # SERVER
 DB_PATH=data/test.sqlite
 OSM_IMPORT_BBOX=1,2,3,4
+OSM_MOTORWAY_BBOX=5,6,7,8
 
 # CLIENT
 GPS_DOTS_STARTPOS=48.1,2.2
@@ -43,6 +44,7 @@ class ConfigTest(unittest.TestCase):
 		self.assertEqual(cfg.time_speed, 2.5)
 		self.assertEqual(cfg.max_intersection_radius, 250)
 		self.assertEqual(cfg.osm_import_bbox, (1, 2, 3, 4))
+		self.assertEqual(cfg.osm_motorway_bbox, (5, 6, 7, 8))
 		self.assertEqual(cfg.dots_start, (48.1, 2.2))
 		self.assertTrue(str(cfg.db_path).endswith("data/test.sqlite"))
 
