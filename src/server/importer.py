@@ -36,8 +36,8 @@ DRIVABLE = {
 SAME_APPROACH_DEG = 25
 
 # Version of what an import stores: a database imported by an older version is
-# re-imported at the next start (2: approach paths, 3: road of each light)
-IMPORT_VERSION = 3
+# re-imported at the next start (2: approach paths, 3: road of each light, 4: speed limits)
+IMPORT_VERSION = 4
 
 # Approach paths: the road is followed upstream from the light up to this length (meters)
 APPROACH_PATH_M = 600
@@ -47,14 +47,20 @@ CONTINUE_TURN_DEG = 35
 SAME_ROAD_TURN_DEG = 70
 
 
-def overpass_query(bbox: tuple[float, float, float, float], area: str = "") -> str:
-	"""Signals of an administrative area (by name) when given, of the bbox otherwise."""
+def _area_filter(bbox: tuple[float, float, float, float], area: str) -> tuple[str, str]:
+	"""(statement defining the area, filter selecting in it): the administrative area
+	(by name) when given, the bbox otherwise."""
 	if area:
 		name = area.replace("\\", "").replace('"', "")
-		selection = f'area["boundary"="administrative"]["name"="{name}"]->.zone;\nnode["highway"="traffic_signals"](area.zone)->.signals;'
-	else:
-		s, w, n, e = bbox
-		selection = f'node["highway"="traffic_signals"]({s},{w},{n},{e})->.signals;'
+		return f'area["boundary"="administrative"]["name"="{name}"]->.zone;', "(area.zone)"
+	s, w, n, e = bbox
+	return "", f"({s},{w},{n},{e})"
+
+
+def overpass_query(bbox: tuple[float, float, float, float], area: str = "") -> str:
+	"""Signals of an administrative area (by name) when given, of the bbox otherwise."""
+	zone, where = _area_filter(bbox, area)
+	selection = f'{zone}\nnode["highway"="traffic_signals"]{where}->.signals;'.lstrip()
 	return f"""
 [out:json][timeout:180];
 {selection}
@@ -66,15 +72,16 @@ out body;
 """
 
 
-def download(cfg: Config, attempts: int = 2) -> dict:
-	"""Downloads the Overpass answer. OVERPASS_URL may list several comma-separated mirrors."""
-	body = urllib.parse.urlencode({"data": overpass_query(cfg.osm_import_bbox, cfg.osm_import_area)}).encode()
+def download(cfg: Config, attempts: int = 2, query: str = "", what: str = "traffic lights") -> dict:
+	"""Downloads the Overpass answer (of the lights query unless `query` is given).
+	OVERPASS_URL may list several comma-separated mirrors."""
+	body = urllib.parse.urlencode({"data": query or overpass_query(cfg.osm_import_bbox, cfg.osm_import_area)}).encode()
 	where = f"area {cfg.osm_import_area!r}" if cfg.osm_import_area else f"bbox {cfg.osm_import_bbox}"
 	errors = []
 	for url in [u.strip() for u in cfg.overpass_url.split(",") if u.strip()]:
 		for attempt in range(attempts):
 			request = urllib.request.Request(url, data=body, headers={"User-Agent": "OpenLights-importer/0.1"})
-			log.info("downloading traffic lights in %s from %s (attempt %d)", where, url, attempt + 1)
+			log.info("downloading %s in %s from %s (attempt %d)", what, where, url, attempt + 1)
 			try:
 				with urllib.request.urlopen(request, timeout=200) as response:
 					return json.load(response)
@@ -108,7 +115,7 @@ MAXSPEED_ZONES = {"urban": 50, "rural": 80, "zone30": 30, "zone20": 20, "living_
 
 
 def parse_maxspeed(value: str) -> int:
-	"""km/h of an OSM maxspeed tag ("50", "30 mph", "FR:urban", "FR:zone30"), 0 when unknown."""
+	"""km/h of an OSM maxspeed tag ("50", "30 mph", "FR:urban", "FR:zone30", "FR:30"), 0 when unknown."""
 	value = value.strip().lower()
 	if not value:
 		return 0
@@ -120,7 +127,23 @@ def parse_maxspeed(value: str) -> int:
 			return 0
 		return round(speed * 1.609344) if "mph" in value else round(speed)
 	zone = value.split(":", 1)[-1]
+	if zone.isdigit():  # zone:maxspeed=FR:30
+		return int(zone)
 	return MAXSPEED_ZONES.get(zone, 0)
+
+
+# Tags that tell the limit of a way without maxspeed (the kind of zone it belongs to)
+IMPLICIT_MAXSPEED_TAGS = ("maxspeed:type", "source:maxspeed", "zone:maxspeed", "zone:traffic")
+# Limit (km/h) set by the class of the way itself, whatever the country
+CLASS_MAXSPEED = {"living_street": 20}
+
+
+def speed_limits(tags: dict) -> tuple[int, int]:
+	"""(forward, backward) speed limits in km/h of a way, 0 when unknown: maxspeed:forward
+	and maxspeed:backward first, then maxspeed, then the zone tags (FR:urban, FR:zone30)."""
+	implicit = next((s for s in (parse_maxspeed(tags.get(k, "")) for k in IMPLICIT_MAXSPEED_TAGS) if s), 0)
+	both = parse_maxspeed(tags.get("maxspeed", "")) or implicit or CLASS_MAXSPEED.get(tags.get("highway", ""), 0)
+	return parse_maxspeed(tags.get("maxspeed:forward", "")) or both, parse_maxspeed(tags.get("maxspeed:backward", "")) or both
 
 
 def road_of(way: dict) -> dict:
@@ -286,6 +309,12 @@ def needs_import(db: Database) -> bool:
 def run_import(db: Database, cfg: Config) -> tuple[int, int]:
 	data = download(cfg)
 	result = import_data(db, cfg, data)
+	del data
+	try:
+		speed = download(cfg, query=speed_roads_query(cfg.osm_import_bbox, cfg.osm_import_area), what="speed limits")
+		import_speed_roads(db, speed)
+	except Exception as error:  # the lights are imported: the speed limits of the last import stay
+		log.error("speed limits import failed: %s", error)
 	db.set_meta("imported_area", cfg.osm_import_area or ",".join(map(str, cfg.osm_import_bbox)))
 	db.set_meta("import_version", str(IMPORT_VERSION))
 	return result
@@ -332,6 +361,58 @@ def start_import(db: Database, cfg: Config) -> tuple[threading.Thread, threading
 	thread = threading.Thread(target=import_until_done, args=(db, cfg, stop), name="osm-import", daemon=True)
 	thread.start()
 	return thread, stop
+
+
+# ---------------------------------------------------------------- speed limits
+
+
+def speed_roads_query(bbox: tuple[float, float, float, float], area: str = "") -> str:
+	"""Every drivable way of the import area, with its tags and geometry."""
+	zone, where = _area_filter(bbox, area)
+	classes = "|".join(sorted(DRIVABLE))
+	return f"""
+[out:json][timeout:180];
+{zone}
+way["highway"~"^({classes})$"]{where};
+out tags geom qt;
+"""
+
+
+# (osm way id, points, oneway, forward km/h, backward km/h, highway)
+SpeedRoad = tuple[int, list[Point], int, int, int, str]
+
+
+def extract_speed_roads(data: dict) -> list[SpeedRoad]:
+	"""The drivable ways of an Overpass answer, with their speed limits. Ways without known
+	limit are kept: the client must know the driver is on them, not on the road next to them.
+	The points come from `out geom` (geometry) or from the nodes (`out body`)."""
+	nodes: dict[int, Point] = {}
+	for element in data.get("elements", []):
+		if element["type"] == "node":
+			nodes[element["id"]] = (element["lat"], element["lon"])
+	roads = []
+	for element in data.get("elements", []):
+		tags = element.get("tags", {})
+		if element["type"] != "way" or tags.get("highway") not in DRIVABLE or tags.get("area") == "yes":
+			continue
+		if "geometry" in element:
+			points = [(round(p["lat"], 6), round(p["lon"], 6)) for p in element["geometry"] if p]
+		else:
+			points = [nodes[ref] for ref in element.get("nodes", []) if ref in nodes]
+		if len(points) < 2:
+			continue
+		forward, backward = speed_limits(tags)
+		roads.append((element["id"], points, oneway_of(tags), forward, backward, tags["highway"]))
+	return roads
+
+
+def import_speed_roads(db: Database, data: dict) -> int:
+	"""Replaces the stored speed limits by those of an Overpass answer; returns the road count."""
+	roads = extract_speed_roads(data)
+	db.replace_speed_roads(roads)
+	known = sum(1 for road in roads if road[3] or road[4])
+	log.info("imported %d roads, %d with a known speed limit", len(roads), known)
+	return len(roads)
 
 
 # ---------------------------------------------------------------- roads (admin light placement)

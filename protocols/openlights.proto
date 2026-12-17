@@ -214,6 +214,26 @@ message HealthResponse {
 	double time_speed = 5;
 }
 
+// ---------------------------------------------------------------- speed limits
+
+// A drivable road (one OpenStreetMap way) with its speed limit in each direction,
+// imported with the lights (the whole import area). Drive mode shows the limit of the
+// road the driver is on.
+message SpeedRoad {
+	int64 osm_way_id = 1;
+	repeated LatLon points = 2; // in the order of the way's nodes
+	int32 oneway = 3; // 1: the traffic follows the points, -1: against them, 0: both ways
+	uint32 forward_kmh = 4; // limit of the traffic following the points, 0 when unknown
+	uint32 backward_kmh = 5; // limit of the traffic going against them, 0 when unknown
+	string highway = 6; // OSM class: primary, residential, service...
+}
+
+// POST /api/roads/speed (request = Box, shrunk by the server around its center):
+// the roads crossing the box
+message SpeedRoadsResponse {
+	repeated SpeedRoad roads = 1;
+}
+
 // ---------------------------------------------------------------- admin
 // Every /api/admin/... endpoint needs the header "Authorization: Bearer <ADMIN_KEY>":
 // 404 when the server has no ADMIN_KEY, 403 with a wrong key (Ack in the body).

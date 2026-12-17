@@ -29,6 +29,12 @@ description: Layout, conventions and commands of the OpenLights repository (Capa
   `Light.road` (`LightRoad`: name, ref, highway, maxspeed, oneway, lanes), filled by the import
   (`importer.road_of`, `IMPORT_VERSION` 3) and by `place_light`. Older databases need
   `make server import` to get it.
+- Speed limits: the import also stores every drivable way of the area with its limit per
+  direction (`speed_roads` table, `importer.speed_limits`: maxspeed:forward/backward, maxspeed,
+  zone tags such as `zone:maxspeed=FR:30`, living_street = 20; 0 when unknown, the way is kept
+  for matching). `/api/roads/speed` (Box) serves them; the client loads ~1 km cells around and
+  ahead of the driver (`sync/speedRoads.ts`, IndexedDB `speedCells`), matches the fix on a road
+  going its way (`model/speedLimit.ts`) and shows the limit as a sign at the top right of the speed.
 - Map: MapLibre with OpenFreeMap vector tiles (`MAP_STYLE_URL`), through the `olmap://` protocol
   of `src/client/app/map/offlineTiles.ts` (offline tiles "v/z/x/y" in IndexedDB, zoom ≤ 14).
   MapLibre zooms are one less than Leaflet zooms. The camera loop of `mapView.ts` never calls

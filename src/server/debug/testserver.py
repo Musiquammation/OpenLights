@@ -11,7 +11,7 @@ import sys
 
 from ..config import Config
 from ..db import Database
-from ..importer import import_data
+from ..importer import import_data, import_speed_roads
 from ..server import create_server
 from .fixtures import OVERPASS
 
@@ -24,6 +24,7 @@ def main() -> int:
 	db = Database(args.db)
 	if db.count_lights() == 0:
 		import_data(db, cfg, OVERPASS)
+		import_speed_roads(db, OVERPASS)
 	server = create_server(cfg, db, port=0)
 	print(f"PORT {server.server_address[1]}", flush=True)
 	try:

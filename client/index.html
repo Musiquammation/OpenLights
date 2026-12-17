@@ -114,7 +114,7 @@
 	</div>
 
 	<!-- ============================================================ dashboard -->
-	<section class="dash">
+	<section class="dash" :class="{ overspeed: ui.overspeedKmh > 0 }">
 		<div class="dash-head">
 			<div class="tabs">
 				<button :class="{ on: ui.mode === 'circulation' }" @click="a.setMode('circulation')">Drive</button>
@@ -130,9 +130,18 @@
 		</div>
 
 		<div class="dash-main">
-			<div class="speed">
-				<span class="num" x-text="ui.speedKmh"></span>
-				<span class="unit">km/h</span>
+			<div class="speed" :class="{ over: ui.overspeedKmh > 0 }">
+				<span class="speed-value">
+					<span class="num" x-text="ui.speedKmh"></span>
+					<!-- speed limit of the road: a new sign lands from big, the replaced one falls away -->
+					<template x-for="sign in ui.limitSigns" :key="sign.key">
+						<span class="limit" :class="{ leaving: sign.leaving, over: !sign.leaving && ui.overspeedKmh > 0 }" :title="'Speed limit ' + sign.kmh + ' km/h'">
+							<span class="face" x-text="sign.kmh"></span>
+						</span>
+					</template>
+				</span>
+				<span class="unit" x-show="ui.overspeedKmh === 0">km/h</span>
+				<span class="unit too-fast" x-show="ui.overspeedKmh > 0" x-text="'+' + ui.overspeedKmh + ' km/h'"></span>
 			</div>
 
 			<div class="signal" :class="ui.target ? ui.target.color : 'none'" aria-hidden="true">

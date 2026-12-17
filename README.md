@@ -3,7 +3,7 @@
 Mobile app that predicts when the traffic light ahead turns green/orange/red and advises the
 speed range that reaches it at green, from light synchronizations shared by drivers.
 
-- **Drive mode**: speed, optional navigation, light ahead with countdown and advised speed range.
+- **Drive mode**: speed with the speed limit of the road (OpenStreetMap), optional navigation, light ahead with countdown and advised speed range.
 - **Training mode**: report the light switches (red/orange/green), link synchronized lights,
   define an intersection phase order, report outages. Passing a light sends an `AG` event.
 

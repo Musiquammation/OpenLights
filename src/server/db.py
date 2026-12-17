@@ -89,6 +89,23 @@ CREATE TABLE IF NOT EXISTS outages (
 	resolved INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS outages_light ON outages(light_id);
+-- drivable roads of the import area with their speed limits (km/h, 0 when unknown),
+-- replaced by every import
+CREATE TABLE IF NOT EXISTS speed_roads (
+	osm_way_id INTEGER PRIMARY KEY,
+	south REAL NOT NULL,
+	west REAL NOT NULL,
+	north REAL NOT NULL,
+	east REAL NOT NULL,
+	-- 1: the traffic follows the points, -1: against them, 0: both ways
+	oneway INTEGER NOT NULL,
+	forward_kmh INTEGER NOT NULL,
+	backward_kmh INTEGER NOT NULL,
+	highway TEXT NOT NULL,
+	-- JSON [[lat, lon], ...] in the order of the way's nodes
+	points TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS speed_roads_lat ON speed_roads(south, north);
 -- cached rhythm estimate of a light (JSON), recomputed when new events arrive
 CREATE TABLE IF NOT EXISTS rhythms (
 	light_id INTEGER PRIMARY KEY REFERENCES lights(id),
@@ -239,6 +256,33 @@ class Database:
 			source.close()
 		# A database saved by an older server gets the newer columns
 		self._migrate()
+
+	# ------------------------------------------------------------ speed limits
+
+	def replace_speed_roads(self, roads: list[tuple[int, list[tuple[float, float]], int, int, int, str]]) -> None:
+		"""Replaces every stored road by `roads`: (osm way id, points, oneway, forward km/h,
+		backward km/h, highway), in one transaction."""
+		rows = []
+		for way_id, points, oneway, forward, backward, highway in roads:
+			lats, lons = [p[0] for p in points], [p[1] for p in points]
+			rows.append((way_id, min(lats), min(lons), max(lats), max(lons), oneway, forward, backward, highway, _encode_path(points)))
+		with self.connection() as c:
+			c.execute("DELETE FROM speed_roads")
+			c.executemany("INSERT OR REPLACE INTO speed_roads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+
+	def count_speed_roads(self) -> int:
+		return self.connection().execute("SELECT COUNT(*) FROM speed_roads").fetchone()[0]
+
+	def speed_roads_in_bbox(
+		self, south: float, west: float, north: float, east: float
+	) -> list[tuple[int, list[tuple[float, float]], int, int, int, str]]:
+		"""The stored roads crossing the box (by their bounding box), as replace_speed_roads takes them."""
+		rows = self.connection().execute(
+			"SELECT osm_way_id, points, oneway, forward_kmh, backward_kmh, highway FROM speed_roads "
+			"WHERE south <= ? AND north >= ? AND west <= ? AND east >= ?",
+			(north, south, east, west),
+		).fetchall()
+		return [(way_id, [(lat, lon) for lat, lon in json.loads(points)], oneway, forward, backward, highway) for way_id, points, oneway, forward, backward, highway in rows]
 
 	# ------------------------------------------------------------ meta
 

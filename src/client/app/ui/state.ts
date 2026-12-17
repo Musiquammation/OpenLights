@@ -67,6 +67,13 @@ export interface LightEditState {
 	canFlip: boolean;
 }
 
+/** The speed limit sign next to the speed (a new key replays its entrance animation) */
+export interface LimitSign {
+	key: number;
+	kmh: number;
+	leaving: boolean;
+}
+
 export interface Toast {
 	id: number;
 	text: string;
@@ -78,6 +85,10 @@ export interface UiState {
 	mode: Mode;
 	panel: PanelName | null;
 	speedKmh: number;
+	/** speed limit signs next to the speed: the shown one, and the one fading out after a change */
+	limitSigns: LimitSign[];
+	/** km/h above the speed limit, 0 when within it (or no limit) */
+	overspeedKmh: number;
 	gpsStatus: string;
 	gpsMessage: string;
 	accuracy: number;
@@ -125,6 +136,8 @@ export function createUiState(settings: Settings, userId: string, userIdShort: s
 		mode: "circulation",
 		panel: null,
 		speedKmh: 0,
+		limitSigns: [],
+		overspeedKmh: 0,
 		gpsStatus: "idle",
 		gpsMessage: "",
 		accuracy: 0,

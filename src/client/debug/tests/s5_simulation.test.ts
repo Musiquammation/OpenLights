@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { clock } from "@/client/app/clock";
 import { Geocoder } from "@/client/app/geocoding";
 import { destination, haversine } from "@/client/app/geo";
+import { SpeedLimitTracker } from "@/client/app/model/speedLimit";
 import { distanceAlongApproach, findTargetLight, PassDetector } from "@/client/app/model/targeting";
 import { EventType } from "@/client/app/model/types";
 import { Api } from "@/client/app/net/api";
@@ -17,6 +18,7 @@ import { ProviderRegistry } from "@/client/app/providers/registry";
 import { OsrmRoutingProvider, StraightRoutingProvider } from "@/client/app/providers/routing-providers";
 import type { GpsFix } from "@/client/app/providers/GpsProvider";
 import { LightStore } from "@/client/app/sync/lightStore";
+import { SpeedRoadStore } from "@/client/app/sync/speedRoads";
 import { makeLight, USER } from "./helpers";
 
 const P = { lat: 48.85, lon: 2.35 };
@@ -290,6 +292,18 @@ describe("client <-> python server", () => {
 		expect(after.groups).toHaveLength(1);
 		expect(after.intersections[0].phaseOrder?.phases).toEqual([[a, b], [c, d]]);
 		expect(after.lights.find((l) => l.id === c)!.outages).toHaveLength(1);
+	});
+
+	it("shows the speed limit of the road the driver is on", async () => {
+		// Fixture: way 100 runs west-east through P (maxspeed 50), way 101 south-north (zone FR:30)
+		const store = new SpeedRoadStore((box) => api.speedRoads(box));
+		await store.ensure(P, 90, Date.now());
+		expect(store.size).toBeGreaterThanOrEqual(2);
+		const tracker = new SpeedLimitTracker();
+		const at = (bearing: number) => ({ ...destination(P, bearing, 30), heading: bearing, speed: 10, accuracy: 5, time: Date.now() });
+		expect(tracker.update(at(90), store.near(P))).toBe(50);
+		tracker.reset();
+		expect(tracker.update(at(0), store.near(P))).toBe(30);
 	});
 
 	it("fails cleanly when the server is unreachable", async () => {

@@ -303,6 +303,22 @@ def health(ctx: Context, _request: pb.HealthRequest) -> pb.HealthResponse:
 	)
 
 
+# Largest side (meters) of a speed limits query (the client asks for ~1 km cells)
+MAX_SPEED_BOX_SIDE_M = 3000.0
+
+
+def speed_roads(ctx: Context, request: pb.Box) -> pb.SpeedRoadsResponse:
+	"""The roads (with their speed limits) crossing a box of the import area."""
+	sw, ne = request.south_west, request.north_east
+	south, west, north, east = geo.clamp_box(sw.lat, sw.lon, ne.lat, ne.lon, MAX_SPEED_BOX_SIDE_M)
+	response = pb.SpeedRoadsResponse()
+	for way_id, points, oneway, forward, backward, highway in ctx.db.speed_roads_in_bbox(south, west, north, east):
+		road = response.roads.add(osm_way_id=way_id, oneway=oneway, forward_kmh=forward, backward_kmh=backward, highway=highway)
+		for lat, lon in points:
+			road.points.add(lat=lat, lon=lon)
+	return response
+
+
 # ---------------------------------------------------------------- admin (key checked by the HTTP layer)
 
 
@@ -381,6 +397,7 @@ ROUTES = {
 	"/api/groups": (pb.SyncGroup, post_group),
 	"/api/phases": (pb.PhaseOrder, post_phases),
 	"/api/outages": (pb.Outage, post_outage),
+	"/api/roads/speed": (pb.Box, speed_roads),
 }
 
 # Same, for the endpoints that need the admin key ("Authorization: Bearer <ADMIN_KEY>")

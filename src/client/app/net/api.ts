@@ -3,6 +3,7 @@
 
 import { ProtoCodec, type ProtoObject } from "@/client/app/net/proto";
 import type { Intersection, Light, LightEvent, Outage, PhaseOrder, SyncGroup } from "@/client/app/model/types";
+import type { SpeedRoad } from "@/client/app/model/speedLimit";
 
 export interface Circle {
 	center: { lat: number; lon: number };
@@ -132,6 +133,19 @@ export class Api {
 			groups: raw.groups,
 			serverTimeMs: raw.serverTimeMs,
 		};
+	}
+
+	/** The roads crossing a box (~1 km), with their speed limits. */
+	async speedRoads(box: Box): Promise<SpeedRoad[]> {
+		const raw = await this.call<ProtoObject>("/api/roads/speed", "Box", "SpeedRoadsResponse", box);
+		return raw.roads.map((r: ProtoObject) => ({
+			osmWayId: Number(r.osmWayId),
+			points: r.points.map((p: ProtoObject) => ({ lat: p.lat, lon: p.lon })),
+			oneway: r.oneway,
+			forwardKmh: r.forwardKmh,
+			backwardKmh: r.backwardKmh,
+			highway: r.highway,
+		}));
 	}
 
 	async postEvents(events: LightEvent[]): Promise<number> {

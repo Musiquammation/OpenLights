@@ -11,6 +11,7 @@ import { clearTiles, countTiles, downloadTiles, tilesAround } from "@/client/app
 import { predict } from "@/client/app/model/prediction";
 import { formatRange, speedRanges } from "@/client/app/model/speedAdvice";
 import { canDrive, nearestRoad, placedLight, placeOnRoad, slideTo, type Placement } from "@/client/app/model/placement";
+import { SpeedLimitTracker } from "@/client/app/model/speedLimit";
 import { findTargetLight, PassDetector, type Target } from "@/client/app/model/targeting";
 import { approachFromLabel, eventLabel, roadDetails, roadName, EventType, OutageKind, type Light, type LightEvent } from "@/client/app/model/types";
 import type { Api, Road } from "@/client/app/net/api";
@@ -23,6 +24,7 @@ import { saveSettings, type Settings } from "@/client/app/storage/settings";
 import { Fetcher, planFetches, planViewFetch, type FetchPlan, type ViewBounds } from "@/client/app/sync/fetcher";
 import { LightStore } from "@/client/app/sync/lightStore";
 import { Outbox } from "@/client/app/sync/outbox";
+import { SpeedRoadStore } from "@/client/app/sync/speedRoads";
 import { listTrips, TripRecorder } from "@/client/app/trips";
 import type { Mode, PanelName, UiState } from "@/client/app/ui/state";
 import { shortId } from "@/client/app/userId";
@@ -37,6 +39,12 @@ export const ADMIN_KEY_STORAGE = "openLights_adminKey";
 const EDIT_ROADS_M = 700;
 /** A tap selects a road this close (screen pixels) */
 const ROAD_TAP_PX = 28;
+/** Duration (ms) of the exit animation of a replaced speed limit sign (style.css) */
+const LIMIT_LEAVE_MS = 700;
+/** Overspeed starts this far above the limit (km/h: GPS speeds read a little high)... */
+const OVERSPEED_ON_KMH = 3;
+/** ... and ends at this far above it, so it does not blink around the limit */
+const OVERSPEED_OFF_KMH = 1;
 
 export interface ControllerDeps {
 	ui: UiState;
@@ -67,6 +75,9 @@ export class Controller {
 	/** The lights of the map on screen: its own queue, so GPS fetches never delay it */
 	readonly viewFetcher: Fetcher;
 	readonly trips: TripRecorder;
+	readonly speedRoads: SpeedRoadStore;
+	private limitTracker = new SpeedLimitTracker();
+	private limitKey = 0;
 	map!: MapView;
 	private passDetector = new PassDetector();
 	private route: LatLon[] | null = null;
@@ -97,6 +108,8 @@ export class Controller {
 		this.fetcher = new Fetcher((plan) => this.executeFetch(plan));
 		this.viewFetcher = new Fetcher((plan) => this.executeFetch(plan));
 		this.trips = new TripRecorder(deps.db);
+		const api = deps.api;
+		this.speedRoads = new SpeedRoadStore(api ? (box) => api.speedRoads(box) : null, deps.db, deps.ui.settings.cacheServerData);
 	}
 
 	get settings(): Settings {
@@ -146,6 +159,7 @@ export class Controller {
 		if (options.DEBUG) Object.assign(window, { openlightsMap: this.map.map, openlightsView: this.map });
 
 		const cached = await this.store.loadCache();
+		await this.speedRoads.loadCache().catch(() => 0);
 		this.ui.lightsLoaded = this.store.lights.size;
 		if (cached) this.toast(`${cached} lights loaded from the device`);
 		this.store.onChange(() => (this.ui.lightsLoaded = this.store.lights.size));
@@ -215,6 +229,8 @@ export class Controller {
 		this.lastFix = fix;
 		this.ui.speedKmh = Math.round(fix.speed * 3.6);
 		this.ui.accuracy = Math.round(fix.accuracy);
+		this.updateSpeedLimit(fix);
+		this.updateOverspeed();
 		const s = this.settings;
 		this.map.setPosition(fix, fix.heading, fix.speed, fix.accuracy, { position: s.followPosition, headingUp: s.headingUp, speedZoom: s.speedZoom });
 		this.trips.add(fix);
@@ -241,6 +257,38 @@ export class Controller {
 		const passed = this.passDetector.update(fix, fix.heading, this.currentTarget);
 		if (passed) this.onPassed(passed, fix.time);
 		this.updateTargetView();
+	}
+
+	/** Matches the fix on a road and shows its speed limit; loads the roads ahead. */
+	private updateSpeedLimit(fix: GpsFix): void {
+		this.speedRoads
+			.ensure(fix, fix.heading, clock.now())
+			.then(() => {
+				// The first roads of a place: show the limit without waiting for the next fix
+				if (this.limitTracker.shown === null && this.lastFix === fix) this.showLimit(this.limitTracker.update(fix, this.speedRoads.near(fix)));
+			})
+			.catch(() => undefined);
+		this.showLimit(this.limitTracker.update(fix, this.speedRoads.near(fix)));
+	}
+
+	/** Replaces the speed limit sign: the old one leaves, the new one enters (style.css). */
+	private showLimit(kmh: number | null): void {
+		const current = this.ui.limitSigns.find((sign) => !sign.leaving);
+		if ((current?.kmh ?? null) === kmh) return;
+		const signs = this.ui.limitSigns.filter((sign) => !sign.leaving).map((sign) => ({ ...sign, leaving: true }));
+		if (kmh !== null) signs.push({ key: ++this.limitKey, kmh, leaving: false });
+		this.ui.limitSigns = signs;
+		this.updateOverspeed();
+		const leaving = new Set(signs.filter((sign) => sign.leaving).map((sign) => sign.key));
+		if (leaving.size) setTimeout(() => (this.ui.limitSigns = this.ui.limitSigns.filter((sign) => !leaving.has(sign.key))), LIMIT_LEAVE_MS);
+	}
+
+	/** How far above the shown limit the driver is (hysteresis between ON and OFF). */
+	private updateOverspeed(): void {
+		const limit = this.ui.limitSigns.find((sign) => !sign.leaving)?.kmh ?? null;
+		const over = limit === null ? 0 : this.ui.speedKmh - limit;
+		const threshold = this.ui.overspeedKmh > 0 ? OVERSPEED_OFF_KMH : OVERSPEED_ON_KMH;
+		this.ui.overspeedKmh = over >= threshold ? Math.max(1, over) : 0;
 	}
 
 	private findTarget(fix: GpsFix): Target | null {
@@ -859,6 +907,7 @@ export class Controller {
 		const clean = saveSettings(this.ui.settings);
 		Object.assign(this.ui.settings, clean);
 		this.store.cacheEnabled = clean.cacheServerData;
+		this.speedRoads.cacheEnabled = clean.cacheServerData;
 		// The camera follows the new settings at once, not at the next GPS fix
 		if (clean.followPosition && !this.map.isFollowing() && this.lastFix) this.map.center(this.lastFix);
 		this.map.setFollow({ position: clean.followPosition, headingUp: clean.headingUp, speedZoom: clean.speedZoom });
@@ -871,6 +920,9 @@ export class Controller {
 	/** Deletes the light data of this device (events included), then reloads it from the server. */
 	async clearCache(): Promise<void> {
 		await this.store.clear();
+		await this.speedRoads.clear();
+		this.limitTracker.reset();
+		this.showLimit(null);
 		this.map.clearLights();
 		this.currentTarget = null;
 		this.passDetector.reset();

@@ -15,7 +15,7 @@ from server.config import Config
 from server.db import Database, now_ms
 from server.debug.rhythm_sim import simulate
 from server.generated import openlights_pb2 as pb
-from server.importer import import_data
+from server.importer import import_data, import_speed_roads
 from server.server import create_server
 from server.debug.fixtures import LAT, LON, OTHER_USER, OVERPASS, USER
 
@@ -59,6 +59,18 @@ class ApiTest(unittest.TestCase):
 		self.assertAlmostEqual(geo.haversine(south, LON, north, LON), api.MAX_BOX_SIDE_M, delta=1)
 		self.assertAlmostEqual(geo.haversine(LAT, west, LAT, east), api.MAX_BOX_SIDE_M, delta=20)
 		self.assertAlmostEqual((south + north) / 2, LAT)
+
+	def test_speed_roads(self):
+		import_speed_roads(self.db, OVERPASS)
+		d = 0.0002
+		box = pb.Box(south_west=pb.LatLon(lat=LAT - d, lon=LON - d), north_east=pb.LatLon(lat=LAT + d, lon=LON + d))
+		roads = {road.osm_way_id: road for road in api.speed_roads(self.ctx, box).roads}
+		self.assertEqual(sorted(roads), [100, 101])
+		self.assertEqual((roads[100].forward_kmh, roads[100].backward_kmh, roads[100].highway), (50, 50, "primary"))
+		self.assertEqual(len(roads[100].points), 3)
+		# a huge box is shrunk to 3 km around its center: way 102 (1.1 km north) is in, 103 (2.2 km) is not
+		huge = pb.Box(south_west=pb.LatLon(lat=LAT - 1, lon=LON - 1), north_east=pb.LatLon(lat=LAT + 1, lon=LON + 1))
+		self.assertEqual({road.osm_way_id for road in api.speed_roads(self.ctx, huge).roads}, {100, 101, 102})
 
 	def test_events_roundtrip(self):
 		light_id = self.circle().lights[0].id

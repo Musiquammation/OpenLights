@@ -6,6 +6,8 @@ import { rotationUnlocked } from "@/client/app/map/gestures";
 import { tileKey, tilesAround, VECTOR_MAX_ZOOM } from "@/client/app/map/offlineTiles";
 import { formatSpan, scaleFraction } from "@/client/app/map/zoomScale";
 import { nearestRoad, placedLight, placeOnRoad, slideTo } from "@/client/app/model/placement";
+import { LIMIT_CONFIRM_MS, LIMIT_LOST_MS, matchRoad, SpeedLimitTracker, type SpeedRoad } from "@/client/app/model/speedLimit";
+import { cellBox, cellKey, cellsAround, SpeedRoadStore } from "@/client/app/sync/speedRoads";
 import type { Road } from "@/client/app/net/api";
 import { options, parseLatLon } from "@/client/app/options";
 import { generateUserId, getUserId, USER_ID_KEY } from "@/client/app/userId";
@@ -146,5 +148,85 @@ describe("map", () => {
 		expect(formatSpan(3)).toBe("10 m");
 		expect(formatSpan(1240)).toBe("1.2 km");
 		expect(formatSpan(23400)).toBe("23 km");
+	});
+});
+
+describe("speed limits", () => {
+	const o = { lat: 48.8, lon: 2.43 };
+	const road = (osmWayId: number, from: { lat: number; lon: number }, b: number, length: number, forwardKmh: number, backwardKmh = forwardKmh, oneway = 0, highway = "primary"): SpeedRoad => ({
+		osmWayId,
+		points: [from, destination(from, b, length)],
+		oneway,
+		forwardKmh,
+		backwardKmh,
+		highway,
+	});
+	// An avenue going east (50, 30 westwards), a street going north from its middle (30),
+	// a parking aisle 8 m south of the avenue, a oneway going west 25 m north (70)
+	const avenue = road(1, destination(o, 270, 300), 90, 600, 50, 30);
+	const street = road(2, o, 0, 300, 30);
+	const parking = road(3, destination(destination(o, 180, 8), 270, 100), 90, 200, 0, 0, 0, "service");
+	const oneway = road(4, destination(destination(o, 0, 25), 90, 200), 270, 400, 70, 0, 1);
+	const roads = [avenue, street, parking, oneway];
+	const fix = (p: { lat: number; lon: number }, heading: number | null, speed = 10, accuracy = 5) => ({ ...p, heading, speed, accuracy });
+
+	it("matches the road going the driver's way", () => {
+		const west = destination(o, 270, 100);
+		expect(matchRoad(fix(west, 90), roads)).toMatchObject({ road: { osmWayId: 1 }, forward: true, limitKmh: 50 });
+		expect(matchRoad(fix(west, 270), roads)).toMatchObject({ road: { osmWayId: 1 }, forward: false, limitKmh: 30 });
+		// on the side street, not on the avenue it starts from
+		expect(matchRoad(fix(destination(o, 0, 40), 0), roads)?.road.osmWayId).toBe(2);
+		// the parking aisle only wins when clearly nearer
+		expect(matchRoad(fix(destination(west, 180, 4), 90), roads)?.road.osmWayId).toBe(1);
+		expect(matchRoad(fix(destination(west, 180, 9), 90), roads)?.road.osmWayId).toBe(3);
+		// a oneway is never matched against its traffic, nor is a crossing road
+		const onOneway = destination(destination(o, 0, 25), 90, 100);
+		expect(matchRoad(fix(onOneway, 270), roads)).toMatchObject({ road: { osmWayId: 4 }, limitKmh: 70 });
+		expect(matchRoad(fix(onOneway, 90), roads)?.road.osmWayId).not.toBe(4);
+		// far from every road
+		expect(matchRoad(fix(destination(o, 180, 200), 90), roads)).toBeNull();
+	});
+
+	it("keeps the direction of the last match while standing still", () => {
+		const west = destination(o, 270, 100);
+		const moving = matchRoad(fix(west, 270), roads);
+		expect(matchRoad(fix(west, null, 0), roads, moving)).toMatchObject({ forward: false, limitKmh: 30 });
+		// unknown direction, two different limits: unknown
+		expect(matchRoad(fix(west, null, 0), roads)?.limitKmh).toBe(0);
+	});
+
+	it("changes the shown limit only once the new one holds", () => {
+		const tracker = new SpeedLimitTracker();
+		const t0 = 1_000_000;
+		const at = (p: { lat: number; lon: number }, heading: number, time: number) => tracker.update({ ...fix(p, heading), time }, roads);
+		expect(at(destination(o, 270, 100), 90, t0)).toBe(50); // the first limit shows at once
+		// on the side street: 30 after LIMIT_CONFIRM_MS
+		expect(at(destination(o, 0, 40), 0, t0 + 1000)).toBe(50);
+		expect(at(destination(o, 0, 60), 0, t0 + 1000 + LIMIT_CONFIRM_MS)).toBe(30);
+		// off every road: the sign stays a while, then hides
+		const away = destination(o, 0, 1000);
+		expect(at(away, 0, t0 + 5000)).toBe(30);
+		expect(at(away, 0, t0 + 5000 + LIMIT_LOST_MS)).toBeNull();
+	});
+
+	it("loads the cells around and ahead, once", async () => {
+		expect(cellKey({ lat: 48.805, lon: 2.431 })).toBe("4880:162");
+		expect(cellBox("4880:162").southWest.lat).toBeCloseTo(48.8, 6);
+		const p = { lat: 48.8051, lon: 2.4374 };
+		expect(cellsAround(p, null)).toEqual(["4880:162"]);
+		expect(cellsAround(p, 0)).toContain("4881:162");
+
+		const asked: string[] = [];
+		const store = new SpeedRoadStore(async (box) => {
+			const center = { lat: (box.southWest.lat + box.northEast.lat) / 2, lon: (box.southWest.lon + box.northEast.lon) / 2 };
+			asked.push(cellKey(center));
+			return [road(asked.length, center, 45, 100, 30)];
+		});
+		await store.ensure(p, 0, 0);
+		await store.ensure(p, 0, 1000);
+		expect(asked.sort()).toEqual(["4880:162", "4881:162"]);
+		expect(store.size).toBe(2);
+		const { southWest, northEast } = cellBox("4880:162");
+		expect([...store.near({ lat: (southWest.lat + northEast.lat) / 2, lon: (southWest.lon + northEast.lon) / 2 })]).toHaveLength(1);
 	});
 });

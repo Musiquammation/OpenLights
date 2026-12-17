@@ -9,7 +9,7 @@ from server import geo
 from server.config import Config
 from server.db import Database, EventRow
 from server import importer
-from server.importer import extract_approaches, extract_lights, import_data, overpass_query, parse_maxspeed
+from server.importer import extract_approaches, extract_lights, extract_speed_roads, import_data, import_speed_roads, overpass_query, parse_maxspeed, speed_limits, speed_roads_query
 from server.debug.fixtures import LAT, LON, OVERPASS, USER
 
 
@@ -43,6 +43,47 @@ class ImportTest(unittest.TestCase):
 
 	def test_maxspeed(self):
 		self.assertEqual([parse_maxspeed(v) for v in ("50", "30 mph", "FR:urban", "FR:zone30", "none", "", "70;50")], [50, 48, 50, 30, 0, 0, 70])
+
+	def test_speed_limits(self):
+		self.assertEqual(parse_maxspeed("FR:30"), 30)
+		self.assertEqual(speed_limits({"maxspeed": "50"}), (50, 50))
+		self.assertEqual(speed_limits({"maxspeed": "50", "maxspeed:backward": "30"}), (50, 30))
+		self.assertEqual(speed_limits({"maxspeed:forward": "70"}), (70, 0))
+		# no maxspeed: the zone tags, then the class of the way
+		self.assertEqual(speed_limits({"zone:maxspeed": "FR:30"}), (30, 30))
+		self.assertEqual(speed_limits({"maxspeed:type": "FR:urban"}), (50, 50))
+		self.assertEqual(speed_limits({"source:maxspeed": "sign", "zone:traffic": "FR:rural"}), (80, 80))
+		self.assertEqual(speed_limits({"highway": "living_street"}), (20, 20))
+		self.assertEqual(speed_limits({"highway": "residential", "maxspeed": "signals"}), (0, 0))
+
+	def test_speed_roads_query(self):
+		query = speed_roads_query((1, 2, 3, 4), "Maisons-Alfort")
+		self.assertIn("(area.zone)", query)
+		self.assertIn("residential", query)
+		self.assertIn("geom", query)
+		self.assertIn("(1,2,3,4)", speed_roads_query((1, 2, 3, 4)))
+
+	def test_speed_roads(self):
+		roads = {road[0]: road for road in extract_speed_roads(OVERPASS)}
+		# the footway is no road; the ways without limit are kept
+		self.assertEqual(sorted(roads), [100, 101, 102, 103])
+		self.assertEqual(roads[100][3:], (50, 50, "primary"))
+		self.assertEqual(roads[101][3:5], (30, 30))
+		self.assertEqual(roads[102][2:5], (1, 0, 0))
+		# geometry of an `out geom` answer
+		way = {"type": "way", "id": 5, "tags": {"highway": "tertiary", "maxspeed": "30"}, "geometry": [{"lat": 1.0, "lon": 2.0}, {"lat": 1.001, "lon": 2.0}]}
+		self.assertEqual(extract_speed_roads({"elements": [way]}), [(5, [(1.0, 2.0), (1.001, 2.0)], 0, 30, 30, "tertiary")])
+
+	def test_speed_roads_are_stored(self):
+		db = Database(":memory:")
+		self.assertEqual(import_speed_roads(db, OVERPASS), 4)
+		# way 100 runs west-east through node 1, way 102 is 1.1 km north
+		near = {road[0] for road in db.speed_roads_in_bbox(LAT - 0.0001, LON - 0.0001, LAT + 0.0001, LON + 0.0001)}
+		self.assertEqual(near, {100, 101})
+		self.assertEqual({road[0] for road in db.speed_roads_in_bbox(LAT + 0.0099, LON - 0.001, LAT + 0.0101, LON + 0.001)}, {102})
+		# a new import replaces the roads
+		import_speed_roads(db, {"elements": []})
+		self.assertEqual(db.count_speed_roads(), 0)
 
 	def test_road_is_stored(self):
 		db = Database(":memory:")
