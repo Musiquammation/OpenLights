@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# make prod [-nodb] : deploys master to the production server (Northflank follows the `prod` branch).
-#   1. downloads the production database (kept in dist/data/backups/)
+# make prod [-nodb | -db <file>] : deploys master to the production server (Northflank follows the `prod` branch).
+#   1. downloads the production database (kept in dist/data/backups/); stops when it has no
+#      light (the container lost its disk): nothing would be worth restoring
 #   2. increments VERSION_CODE (src/server/version.py), commits "Release N" on master,
 #      pushes master and fast-forwards `prod` to it
 #   3. asks GET /api/version every 5 s until the new server answers N
 #   4. overwrites the database of the new server with the one of step 1
 #   5. publishes the web client on GitHub Pages (scripts/gh-pages.sh, built with .env.prod)
 #   -nodb : skips steps 1 and 4 (first deployment, the running server has no admin endpoint)
+#   -db <file> : skips step 1, step 4 restores <file> (recovery of an emptied production)
 # The events sent to the production between steps 1 and 4 are lost.
 # PROD_TIMEOUT_S (default 1200) bounds the wait of step 3.
 set -euo pipefail
@@ -14,9 +16,13 @@ cd "$(dirname "$0")/.."
 source scripts/args.sh
 
 transfer_db=1
+restore_file=""
 while [[ $# -gt 0 ]]; do
 	case "$(normalize_arg "$1")" in
 		nodb) transfer_db=0 ;;
+		db)
+			[[ $# -ge 2 ]] || { echo "prod -db needs a file" >&2; exit 1; }
+			restore_file="$2"; shift ;;
 		*) echo "unknown prod argument: $1" >&2; exit 1 ;;
 	esac
 	shift
@@ -43,9 +49,18 @@ next=$(( (local_code > prod_code ? local_code : prod_code) + 1 ))
 echo "[prod] production runs version $prod_code, deploying version $next"
 
 backup=""
-if [[ $transfer_db -eq 1 ]]; then
+if [[ -n "$restore_file" ]]; then
+	[[ -f "$restore_file" ]] || die "no file $restore_file"
+	backup="$restore_file"
+	echo "[prod] the new server will get $backup"
+elif [[ $transfer_db -eq 1 ]]; then
 	state=$(admin status)
 	echo "[prod] production: $state"
+	# "ok <version> <lights> <events>": an empty production would be restored empty
+	read -r _ _ prod_lights _ <<<"$state"
+	if [[ "${prod_lights:-0}" == 0 ]]; then
+		die "the production has no light (its database was lost): deploy with make prod -- -db <file>, for example the latest backup with lights in dist/data/backups/"
+	fi
 	backup=$(admin download)
 	echo "[prod] database saved in $backup"
 fi

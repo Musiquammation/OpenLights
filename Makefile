@@ -13,7 +13,8 @@
 #                                to the gh-pages branch (GitHub Pages)
 #   make prod                    deploys master on Northflank (branch prod) and keeps the
 #                                production database (scripts/prod.sh), then runs
-#                                make gh-pages; make prod -- -nodb
+#                                make gh-pages; make prod -- -nodb; make prod -- -db <file>
+#                                (restores <file>, needed when the production lost its lights)
 #   make admin -- download       admin commands of the production server (scripts/admin.py):
 #                                status | version | download [file] | upload <file>
 #   make test                    the draft experiment (draft/test.py), in its own

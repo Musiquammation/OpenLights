@@ -22,6 +22,8 @@ pushing `master` deploys nothing). Every deployment restarts with an empty datab
 `make prod`: it downloads the production database, pushes `master` to `prod`, waits until
 `GET /api/version` answers the new `VERSION_CODE` (`src/server/version.py`, checked every 5 s),
 then overwrites the new database with the saved one (`make prod -- -nodb` skips the database).
+A restart of the container also empties it (no persistent volume): `make prod` then stops,
+and `make prod -- -db <file>` deploys and restores `<file>` (a backup of `dist/data/backups/`).
 The admin endpoints need `ADMIN_KEY`: in the SERVER section of `.env` on your machine, and as a
 secret environment variable on Northflank. `make admin -- status | version | download [file] |
 upload <file>` runs them by hand (backups land in `dist/data/backups/`).
