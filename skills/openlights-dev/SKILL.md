@@ -62,7 +62,7 @@ make cannot take `-flag` after a target: use `--` or drop the dash.
   (`import` re-imports OSM: the city `OSM_IMPORT_AREA`, or `OSM_IMPORT_BBOX` when it is empty;
   the server never imports by itself)
 - `make prod [-- -nodb]` – deploys `master` to the `prod` branch (Northflank) and carries the
-  production database over the redeploy; `make admin -- status|version|download|upload <file>`
+  production database over the redeploy, then publishes the web client (`make gh-pages`); `make admin -- status|version|download|upload <file>`
 - `make checklang` – tsc + python compile + proto codegen
 - `make check`, `make check -- -last`, `make check section 3`
 - `make android build` – APK in `android/app/build/outputs/apk/debug/`

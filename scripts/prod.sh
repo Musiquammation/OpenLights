@@ -5,6 +5,7 @@
 #      pushes master and fast-forwards `prod` to it
 #   3. asks GET /api/version every 5 s until the new server answers N
 #   4. overwrites the database of the new server with the one of step 1
+#   5. publishes the web client on GitHub Pages (scripts/gh-pages.sh, built with .env.prod)
 #   -nodb : skips steps 1 and 4 (first deployment, the running server has no admin endpoint)
 # The events sent to the production between steps 1 and 4 are lost.
 # PROD_TIMEOUT_S (default 1200) bounds the wait of step 3.
@@ -71,4 +72,8 @@ if [[ -n "$backup" ]]; then
 	echo "[prod] database restored: $state"
 fi
 state=$(admin status 2>/dev/null || admin version)
-echo "[prod] done: $state"
+echo "[prod] server: $state"
+
+# The web client goes out once its server runs the new version
+bash scripts/gh-pages.sh .env.prod || die "the server runs version $next but GitHub Pages was not published (retry: make gh-pages)"
+echo "[prod] done: version $next on the server and on GitHub Pages"
