@@ -1,6 +1,7 @@
 // User settings (menu "Settings"), stored in localStorage and bounded by the .env maxima.
 
 import { options } from "@/client/app/options";
+import { TRAVEL_MODES, type TravelMode } from "@/client/app/providers/RoutingProvider";
 
 /** When the camera frames the position and the next light: never, while a route is followed, always */
 export type FrameNextLight = "never" | "route" | "always";
@@ -28,6 +29,10 @@ export interface Settings {
 	speedZoom: boolean;
 	/** while following: the camera sits between the position and the next light, zoomed to fit both */
 	frameNextLight: FrameNextLight;
+	/** itineraries: by car or by bike */
+	travelMode: TravelMode;
+	/** bike itineraries may ride against one-way streets */
+	bikeContraflow: boolean;
 	/** offline map download area */
 	tileRadiusKm: number;
 	tileMinZoom: number;
@@ -49,6 +54,8 @@ export function defaultSettings(): Settings {
 		headingUp: true,
 		speedZoom: true,
 		frameNextLight: "route",
+		travelMode: "car",
+		bikeContraflow: true,
 		tileRadiusKm: 5,
 		tileMinZoom: 10,
 		tileMaxZoom: 14,
@@ -74,6 +81,8 @@ export function sanitize(settings: Settings): Settings {
 	s.followPosition = !!s.followPosition;
 	s.headingUp = !!s.headingUp;
 	s.speedZoom = !!s.speedZoom;
+	s.bikeContraflow = !!s.bikeContraflow;
+	if (!TRAVEL_MODES.includes(s.travelMode)) s.travelMode = "car";
 	if (!FRAME_NEXT_LIGHT.includes(s.frameNextLight)) s.frameNextLight = "route";
 	return s;
 }

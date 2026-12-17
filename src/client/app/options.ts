@@ -17,7 +17,10 @@ export interface Options {
 	TILE_URL: string;
 	TILE_ATTRIBUTION: string;
 	MAX_TILE_DOWNLOAD: number;
+	/** OSRM server of each travel mode (car, bike, bike riding against one-way streets) */
 	ROUTING_URL: string;
+	ROUTING_BIKE_URL: string;
+	ROUTING_BIKE_CONTRAFLOW_URL: string;
 	GEOCODING_URL: string;
 	DEFAULT_INTERSECTION_RADIUS: number;
 	DEFAULT_ROUTE_LOOKAHEAD: number;
@@ -47,6 +50,8 @@ export const DEFAULT_OPTIONS: Options = {
 	TILE_ATTRIBUTION: "© OpenStreetMap contributors",
 	MAX_TILE_DOWNLOAD: 1500,
 	ROUTING_URL: "https://router.project-osrm.org",
+	ROUTING_BIKE_URL: "https://routing.openstreetmap.de/routed-bike",
+	ROUTING_BIKE_CONTRAFLOW_URL: "https://routing.openstreetmap.de/routed-foot",
 	GEOCODING_URL: "https://nominatim.openstreetmap.org",
 	DEFAULT_INTERSECTION_RADIUS: 150,
 	DEFAULT_ROUTE_LOOKAHEAD: 1500,

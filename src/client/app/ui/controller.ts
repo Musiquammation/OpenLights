@@ -16,7 +16,7 @@ import type { Api, Road } from "@/client/app/net/api";
 import { options, parseLatLon } from "@/client/app/options";
 import { DotsGpsProvider } from "@/client/app/providers/gps-providers";
 import type { GpsFix, GpsProvider } from "@/client/app/providers/GpsProvider";
-import type { RoutingProvider } from "@/client/app/providers/RoutingProvider";
+import type { RoutingProvider, TravelMode } from "@/client/app/providers/RoutingProvider";
 import { deleteAllDeviceData, storageEstimate, type Database } from "@/client/app/storage/db";
 import { saveSettings, type Settings } from "@/client/app/storage/settings";
 import { Fetcher, planFetches, planViewFetch, type FetchPlan, type ViewBounds } from "@/client/app/sync/fetcher";
@@ -70,6 +70,8 @@ export class Controller {
 	private passDetector = new PassDetector();
 	private route: LatLon[] | null = null;
 	private destination: LatLon | null = null;
+	/** the route options of the current route (JSON): a change computes it again */
+	private routedWith = "";
 	private lastReroute = 0;
 	private lastFix: GpsFix | null = null;
 	private currentTarget: Target | null = null;
@@ -643,7 +645,9 @@ export class Controller {
 		}
 		this.ui.nav.computing = true;
 		try {
-			const route = await this.deps.routing.route([from, target]);
+			const routeOptions = this.routeOptions();
+			const route = await this.deps.routing.route([from, target], routeOptions);
+			this.routedWith = JSON.stringify(routeOptions);
 			this.route = route.points;
 			this.destination = target;
 			this.ui.nav.active = true;
@@ -660,6 +664,22 @@ export class Controller {
 		} finally {
 			this.ui.nav.computing = false;
 		}
+	}
+
+	private routeOptions() {
+		return { mode: this.settings.travelMode, contraflow: this.settings.bikeContraflow };
+	}
+
+	/** Car or bike: saved in the settings, the current route is computed again. */
+	setTravelMode(mode: TravelMode): void {
+		if (this.settings.travelMode === mode) return;
+		this.settings.travelMode = mode;
+		this.saveSettings();
+	}
+
+	/** The route of the current destination, computed again with the current settings. */
+	private reroute(): void {
+		if (this.destination && this.route) void this.navigateTo(this.destination);
 	}
 
 	stopNavigation(): void {
@@ -827,6 +847,7 @@ export class Controller {
 		this.fetcher.reset();
 		this.viewFetcher.reset();
 		if (previousCache && !clean.cacheServerData) this.toast("Server data will no longer be kept on this device");
+		if (this.routedWith !== JSON.stringify(this.routeOptions())) this.reroute();
 	}
 
 	/** Deletes the light data of this device (events included), then reloads it from the server. */
@@ -964,6 +985,7 @@ export function createActions(c: Controller) {
 		clearSearch: () => c.clearSearch(),
 		cancelPicking: () => (c.ui.nav.picking = false),
 		stopNavigation: () => c.stopNavigation(),
+		setTravelMode: (mode: TravelMode) => c.setTravelMode(mode),
 		toggleRecording: () => c.toggleRecording(),
 		showTrip: (id: string) => c.showTrip(id),
 		deleteTrip: (id: string) => c.deleteTrip(id),

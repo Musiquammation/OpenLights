@@ -24,6 +24,8 @@
 			<symbol id="i-map" viewBox="0 0 24 24"><path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2Z"/><path d="M9 4v14M15 6v14"/></symbol>
 			<symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></symbol>
 			<symbol id="i-history" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3 4v4h4M12 7.5V12l3 2"/></symbol>
+			<symbol id="i-car" viewBox="0 0 24 24"><path d="M5 16V11l2-5h10l2 5v5Z"/><path d="M5 11h14"/><circle cx="8" cy="16.5" r="1.8"/><circle cx="16" cy="16.5" r="1.8"/></symbol>
+			<symbol id="i-bike" viewBox="0 0 24 24"><circle cx="6" cy="16" r="3.5"/><circle cx="18" cy="16" r="3.5"/><path d="m6 16 4-7h6l2 7M10 9l3 7h-1M14.5 6H17l-1 3"/></symbol>
 			<symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><path d="M8.2 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.8"/></symbol>
 			<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
 			<symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
@@ -50,6 +52,10 @@
 		</div>
 
 		<div class="results" x-show="ui.search.open" @click.outside="ui.search.open = false">
+			<div class="modes" role="radiogroup" aria-label="Travel mode">
+				<button role="radio" :aria-checked="ui.settings.travelMode === 'car'" :class="{ on: ui.settings.travelMode === 'car' }" @click="a.setTravelMode('car')"><svg class="ico"><use href="#i-car"/></svg>Car</button>
+				<button role="radio" :aria-checked="ui.settings.travelMode === 'bike'" :class="{ on: ui.settings.travelMode === 'bike' }" @click="a.setTravelMode('bike')"><svg class="ico"><use href="#i-bike"/></svg>Bike</button>
+			</div>
 			<button class="result pick" @click="a.chooseOnMap()">
 				<svg class="ico"><use href="#i-map"/></svg>
 				<span><b>Choose on the map</b></span>
@@ -70,7 +76,11 @@
 			<button class="plain" @click="a.cancelPicking()">Cancel</button>
 		</div>
 		<div class="strip nav" x-show="ui.nav.active && !ui.search.open">
-			<svg class="ico"><use href="#i-route"/></svg>
+			<button class="plain mode" @click="a.setTravelMode(ui.settings.travelMode === 'car' ? 'bike' : 'car')"
+				:aria-label="ui.settings.travelMode === 'car' ? 'By car: switch to bike' : 'By bike: switch to car'"
+				:title="ui.settings.travelMode === 'car' ? 'By car (tap for bike)' : 'By bike (tap for car)'">
+				<svg class="ico"><use :href="ui.settings.travelMode === 'car' ? '#i-car' : '#i-bike'"/></svg>
+			</button>
 			<span><b x-text="ui.nav.destinationLabel"></b> · <span x-text="ui.nav.distanceKm + ' km'"></span></span>
 			<button class="plain" @click="a.stopNavigation()">End</button>
 		</div>
@@ -221,6 +231,13 @@
 				<option value="always">Always</option>
 			</select></span></div>
 
+			<h3>Itineraries</h3>
+			<div class="field"><label>Travel by</label><span><select x-model="ui.settings.travelMode">
+				<option value="car">Car</option>
+				<option value="bike">Bike</option>
+			</select></span></div>
+			<label class="toggle"><input type="checkbox" x-model="ui.settings.bikeContraflow"><span>By bike, ride against one-way streets<small>Allowed to cyclists on most one-way streets. Bike routes may then use footpaths too</small></span></label>
+
 			<h3>Offline map</h3>
 			<div class="field"><label>Radius</label><span><input type="number" min="0.2" step="0.1" x-model.number="ui.settings.tileRadiusKm"> km</span></div>
 			<div class="field"><label>Zoom levels</label><span><input type="number" min="3" max="14" x-model.number="ui.settings.tileMinZoom"> to <input type="number" min="3" max="14" x-model.number="ui.settings.tileMaxZoom"></span></div>
@@ -349,7 +366,7 @@
 		<p>OpenLights predicts traffic lights from the switches reported by drivers.</p>
 		<h3>Device id</h3>
 		<code class="userid" x-text="ui.userId" @click="a.copyUserId()" title="Copy"></code>
-		<p class="note">Anonymous, 256 random bits. Map data © OpenStreetMap contributors, routing by OSRM, search by Nominatim.</p>
+		<p class="note">Anonymous, 256 random bits. Map data © OpenStreetMap contributors, routing by OSRM and FOSSGIS, search by Nominatim.</p>
 	</aside>
 
 	<!-- ============================================================ toasts -->

@@ -79,6 +79,25 @@ describe("providers", () => {
 		vi.spyOn(console, "warn").mockImplementation(() => undefined);
 		expect((await broken.route([P, { lat: 48.851, lon: 2.351 }])).points).toHaveLength(2);
 	});
+
+	it("OSRM provider asks the server of the travel mode", async () => {
+		const asked: string[] = [];
+		const router = new OsrmRoutingProvider({ car: "http://car", bike: "http://bike", bikeContraflow: "http://foot" }, async (url) => {
+			asked.push(String(url).split("/route/")[0]);
+			return new Response(JSON.stringify({ routes: [{ distance: 1600, duration: 1200, geometry: { coordinates: [[2.35, 48.85], [2.36, 48.86]] } }] }));
+		});
+		const to = { lat: 48.86, lon: 2.36 };
+		expect((await router.route([P, to])).duration).toBe(1200);
+		expect((await router.route([P, to], { mode: "bike" })).duration).toBe(1200);
+		// against one-way streets: the foot server, at bike speed (16 km/h)
+		expect((await router.route([P, to], { mode: "bike", contraflow: true })).duration).toBeCloseTo(360);
+		// contraflow means nothing by car
+		await router.route([P, to], { mode: "car", contraflow: true });
+		expect(asked).toEqual(["http://car", "http://bike", "http://foot", "http://car"]);
+		const straight = new StraightRoutingProvider();
+		const car = await straight.route([P, to]);
+		expect((await straight.route([P, to], { mode: "bike" })).duration).toBeGreaterThan(car.duration);
+	});
 });
 
 describe("destination search", () => {

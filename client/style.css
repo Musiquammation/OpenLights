@@ -185,6 +185,21 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 .result small { display: block; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .result em { font-style: normal; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .result-note { padding: 10px 14px; color: var(--muted); font-size: 14px; }
+.modes { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.modes button {
+	flex: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 7px 10px;
+	border-radius: 999px;
+	color: var(--muted);
+	font-weight: 600;
+	background: var(--paper-2);
+}
+.modes button.on { background: var(--blue); color: white; }
+.modes .ico { width: 18px; height: 18px; }
 
 .strip {
 	display: flex;

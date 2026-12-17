@@ -7,7 +7,7 @@ import { providers } from "@/client/app/providers/registry";
 import { OsrmRoutingProvider, StraightRoutingProvider } from "@/client/app/providers/routing-providers";
 
 export async function loadProviders(): Promise<void> {
-	const routing = options.ROUTING_PROVIDER === "straight" ? new StraightRoutingProvider() : new OsrmRoutingProvider(options.ROUTING_URL);
+	const routing = options.ROUTING_PROVIDER === "straight" ? new StraightRoutingProvider() : new OsrmRoutingProvider({ car: options.ROUTING_URL, bike: options.ROUTING_BIKE_URL, bikeContraflow: options.ROUTING_BIKE_CONTRAFLOW_URL });
 	providers.set("routing", routing);
 
 	switch (options.GPS_PROVIDER) {
