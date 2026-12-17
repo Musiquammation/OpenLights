@@ -33,7 +33,13 @@ description: Layout, conventions and commands of the OpenLights repository (Capa
   of `src/client/app/map/offlineTiles.ts` (offline tiles "v/z/x/y" in IndexedDB, zoom ≤ 14).
   MapLibre zooms are one less than Leaflet zooms. The camera loop of `mapView.ts` never calls
   `jumpTo` while a finger, the mouse or the wheel acts on the map: it would cancel the gesture.
-  `gestures.ts` sets the pinch rotation threshold (degrees). `dots.html` still uses Leaflet + `TILE_URL`.
+  `gestures.ts` sets the pinch rotation threshold (degrees).
+  Camera while following: the position is kept at a screen point (`anchor`) that glides to the
+  point of the mode (heading up: low on the visible map; north up: its middle; framing the next
+  light: both centered), always inside the map left visible by the search bar/strips
+  (`topInset`) and the dashboard (`bottomInset`). Framing a light, the user may only zoom out
+  (`frameOffset` ≤ 0). `zoomScale.ts`: on touch screens, a finger held on the right edge shows a
+  zoom scale. `dots.html` still uses Leaflet + `TILE_URL`.
 - Event dates are the client's (`clock.now()` at the tap, the GPS fix date for AG), never
   the reception date.
 

@@ -6,7 +6,7 @@
 // showing the same scale. onViewChange reports the raster zoom, as the fetcher expects.
 
 import * as maplibregl from "maplibre-gl";
-import type { GeoJSONSource, LngLatLike, MapLayerMouseEvent, StyleSpecification } from "maplibre-gl";
+import type { GeoJSONSource, MapLayerMouseEvent, StyleSpecification } from "maplibre-gl";
 import { destination, haversine, type LatLon } from "@/client/app/geo";
 import type { LightColor } from "@/client/app/model/prediction";
 import type { Light } from "@/client/app/model/types";
@@ -50,24 +50,34 @@ const SPEED_ZOOM: Array<[number, number]> = [
 ];
 /** Weight of a new fix in the smoothed speed used for the zoom */
 const SPEED_SMOOTHING = 0.4;
-/** With the heading up, the position sits at this fraction of the visible map height (from the top). */
+/** With the heading up, the position sits at this fraction of the visible map height (from its top). */
 const POSITION_HEIGHT = 0.75;
 /**
  * Time constants (ms) of the map rotation, of the shown heading (arrow), of the shown
- * position, of the speed zoom and of the camera offset. Slow enough to hide the GPS noise.
+ * position, of the zoom and of the screen point where the position is shown (its anchor).
+ * Slow enough to hide the GPS noise.
  */
 const BEARING_TAU = 450;
 const HEADING_TAU = 450;
 const POSITION_TAU = 300;
-const ZOOM_TAU = 350;
-const PADDING_TAU = 250;
-/** Framing the next light: blend time constant (ms), margins (px) and zoom bounds */
-const FRAME_TAU = 600;
-const FRAME_MARGIN = 48;
-/** room left under the search bar while framing (px) */
-const FRAME_TOP = 84;
+const ZOOM_TAU = 380;
+const ANCHOR_TAU = 420;
+/**
+ * Room (px) kept free around the position and the framed light, inside the visible map
+ * (between the search bar and the dashboard): the marker and the side buttons stay clear.
+ */
+const SAFE_MARGIN_X = 52;
+const SAFE_MARGIN_Y = 36;
+/** Framing the next light: zoom bounds of the framing */
 const FRAME_MIN_ZOOM = 12.5;
 const FRAME_MAX_ZOOM = 17;
+/** Zoom of a recentering when the zoom does not follow the speed, at least */
+const RECENTER_MIN_ZOOM = 15;
+/** The camera glides back to the position from at most this many screen sizes away; farther, it jumps */
+const GLIDE_MAX_SCREENS = 3;
+/** Duration (ms) of the glide back to the position (◎) */
+const RECENTER_MS = 650;
+const NO_PADDING = { top: 0, bottom: 0, left: 0, right: 0 };
 /** The position is extrapolated from the last fix (speed, heading) for at most this long (s) */
 const PREDICT_MAX_S = 2;
 /** The view is reported (lights to fetch) at most this often */
@@ -131,7 +141,9 @@ export interface MapCallbacks {
 	onUserRotate?(): void;
 	/** The map rotation changed (degrees, clockwise rotation of the map: -heading when heading up) */
 	onBearing?(bearing: number): void;
-	/** Pixels at the bottom of the map hidden by the interface */
+	/** Pixels at the top of the map hidden by the interface (search bar, strips) */
+	topInset?(): number;
+	/** Pixels at the bottom of the map hidden by the interface (dashboard) */
 	bottomInset?(): number;
 	/** After every pan/zoom, and once at start. `zoom`: raster (Leaflet) zoom. */
 	onViewChange?(bounds: ViewBounds, zoom: number): void;
@@ -164,15 +176,28 @@ export class MapView {
 	 * zoom they chose is the zoom of their current speed (and of that speed again, later).
 	 */
 	private zoomOffset = 0;
-	/** Next light framed with the position (null: none), and its smoothed shown position */
+	/**
+	 * Added to the zoom of the framing, never above 0: the position and the light must both
+	 * stay in view, the user may only zoom out.
+	 */
+	private frameOffset = 0;
+	/** Zoom chosen by the user while the zoom does not follow the speed (null: the current one) */
+	private manualZoom: number | null = null;
+	/** Next light framed with the position (null: none) */
 	private focus: LatLon | null = null;
-	private shownFocus: LatLon | null = null;
-	/** 0: the camera follows the position, 1: it frames the position and the light */
-	private frameBlend = 0;
 	/** zoom of the framing (without the user's offset), last computed */
 	private frameZoomBase = 16;
-	/** zoom to come back to after a framing when the zoom does not follow the speed */
-	private zoomBeforeFrame: number | null = null;
+	/**
+	 * Screen point (px, in the map) where the position is shown while following. It glides to
+	 * the point the mode asks for (anchorGoal), always inside the visible map. null: taken
+	 * again from the map at the next frame (after a gesture, when following starts).
+	 */
+	private anchor: { x: number; y: number } | null = null;
+	/** The next frame applies the zoom without gliding (zoom scale) */
+	private zoomSnap = false;
+	/** The recentering glide (easeTo) runs: the camera loop waits for its end (at most until easingUntil) */
+	private easing = false;
+	private easingUntil = 0;
 	/** A zoom gesture of the user is running (the camera leaves the zoom alone) */
 	private userZooming = false;
 	/** A user gesture (or its inertia) moves the map: the camera leaves it alone */
@@ -198,11 +223,6 @@ export class MapView {
 	private targetBearing = 0;
 	/** bearing asked by northUp() while the rotation is paused */
 	private forcedBearing: number | null = null;
-	/** zoom the speed asks for, reached smoothly (null: none) */
-	private targetZoom: number | null = null;
-	/** top/bottom camera padding: puts the position low on the screen when heading up */
-	private padTop = 0;
-	private padBottom = 0;
 	/** arrow angle on screen, unwrapped so that it never spins the long way round */
 	private arrowAngle = 0;
 	private frame = 0;
@@ -273,6 +293,11 @@ export class MapView {
 		});
 		this.map.on("moveend", () => {
 			this.userMoving = false;
+			// End of the recentering glide (or a gesture stopped it): the camera loop takes over
+			if (this.easing) {
+				this.easing = false;
+				this.anchor = null;
+			}
 			this.endUserZoom();
 			this.scheduleView();
 			if (this.follow.position) this.animate();
@@ -308,12 +333,14 @@ export class MapView {
 		});
 		this.map.on("zoomstart", (e) => {
 			if (!e.originalEvent) return;
-			this.targetZoom = null;
 			this.userZooming = true;
 		});
 		this.map.on("zoomend", () => this.endUserZoom());
 		// The element may be hidden (x-cloak, background tab) when MapLibre measures it
-		new ResizeObserver(() => this.map.resize()).observe(element);
+		new ResizeObserver(() => {
+			this.map.resize();
+			this.animate();
+		}).observe(element);
 	}
 
 	// ------------------------------------------------------------ layers
@@ -408,7 +435,7 @@ export class MapView {
 	 */
 	setPosition(p: LatLon, heading: number | null, speed: number, accuracy: number, follow: FollowMode): void {
 		const wasFollowing = this.follow.position;
-		this.follow = follow;
+		this.setFollow(follow);
 		const jump = !follow.position || !wasFollowing || haversine(this.shownPos, p) > 500;
 		if (jump) this.shownPos = p;
 		this.fixPos = p;
@@ -429,18 +456,45 @@ export class MapView {
 		}
 
 		this.smoothSpeed = this.smoothSpeed === null ? speed : this.smoothSpeed + SPEED_SMOOTHING * (speed - this.smoothSpeed);
-		if (follow.position && follow.speedZoom && !this.userZooming && !this.focus) this.targetZoom = this.speedZoom();
 		this.animate();
 	}
 
-	/** After a zoom by the user: the chosen zoom becomes the zoom of the current speed. */
+	/** What the map does while it follows the position (Settings): applied at once, the camera glides there. */
+	setFollow(follow: FollowMode): void {
+		const before = this.follow;
+		this.follow = { ...follow };
+		if (follow.position === before.position && follow.headingUp === before.headingUp && follow.speedZoom === before.speedZoom) return;
+		// Following starts: the camera glides from where the position is now
+		if (follow.position && !before.position) this.anchor = null;
+		// The zoom stops following the speed: it stays where it is
+		if (!follow.speedZoom && before.speedZoom) this.manualZoom = null;
+		if (follow.headingUp !== before.headingUp) {
+			this.rotatePaused = false;
+			this.forcedBearing = null;
+			this.targetBearing = follow.headingUp ? (this.heading ?? this.map.getBearing()) : 0;
+		}
+		this.animate();
+	}
+
+	/** After a zoom by the user: the chosen zoom becomes the zoom of the current mode. */
 	private endUserZoom(): void {
 		if (!this.userZooming) return;
 		this.userZooming = false;
-		// Relative to the zoom the camera was following: the framing's or the speed's
-		if (this.follow.position && this.focus) this.zoomOffset = this.map.getZoom() - this.frameZoomBase;
-		else if (this.follow.position && this.follow.speedZoom) this.zoomOffset = this.map.getZoom() - this.speedZoomBase();
+		this.keepUserZoom(this.map.getZoom());
+		// The gesture may have moved the position on screen: it glides back to its place
+		this.anchor = null;
 		this.animate();
+	}
+
+	/**
+	 * Keeps a zoom chosen by the user while following: relative to the framing (zooming out only:
+	 * the light must stay in view), relative to the speed, or as is.
+	 */
+	private keepUserZoom(zoom: number): void {
+		if (!this.follow.position) return;
+		if (this.focus) this.frameOffset = Math.min(0, zoom - this.frameZoomBase);
+		else if (this.follow.speedZoom) this.zoomOffset = zoom - this.speedZoomBase();
+		else this.manualZoom = zoom;
 	}
 
 	/** Zoom of the current (smoothed) speed, without the user's offset */
@@ -448,26 +502,51 @@ export class MapView {
 		return zoomForSpeed((this.smoothSpeed ?? 0) * 3.6);
 	}
 
-	/** Zoom the camera takes at the current speed: the speed's zoom plus the user's offset */
-	private speedZoom(): number {
-		return Math.min(Math.max(this.speedZoomBase() + this.zoomOffset, this.map.getMinZoom()), this.map.getMaxZoom());
+	private clampZoom(zoom: number): number {
+		return Math.min(Math.max(zoom, this.map.getMinZoom()), this.map.getMaxZoom());
 	}
 
-	/** Follows the position again, with the heading (after a gesture paused it) and the speed zoom (with the user's offset). */
+	/** Zoom the camera goes to while following, on a map turned to `bearing`. */
+	private goalZoom(bearing: number): number {
+		if (this.focus) {
+			this.frameZoomBase = this.frameZoom(this.focus, bearing);
+			return this.clampZoom(this.frameZoomBase + this.frameOffset);
+		}
+		if (this.follow.speedZoom) return this.clampZoom(this.speedZoomBase() + this.zoomOffset);
+		this.manualZoom ??= this.map.getZoom();
+		return this.clampZoom(this.manualZoom);
+	}
+
+	/**
+	 * Follows the position again, with the heading (after a gesture paused it) and the zoom of
+	 * the mode (with the user's offset). The camera glides there, or jumps from far away.
+	 */
 	center(p: LatLon): void {
 		this.rotatePaused = false;
 		this.forcedBearing = null;
 		this.follow = { ...this.follow, position: true };
 		this.shownPos = this.fixPos = p;
 		this.fixAt = performance.now();
-		// The zoom the user chose for this speed is kept (zoomOffset)
-		const zoom = this.focus ? this.map.getZoom() : this.follow.speedZoom ? this.speedZoom() : Math.max(this.map.getZoom(), 15);
-		this.targetZoom = null;
+		// Without the speed zoom, the zoom the map has now (not too far out) is kept
+		if (!this.follow.speedZoom) this.manualZoom = Math.max(this.map.getZoom(), RECENTER_MIN_ZOOM);
 		if (!this.follow.headingUp) this.targetBearing = 0;
 		else if (this.heading !== null) this.targetBearing = this.heading;
-		this.updatePadding(1);
 		this.map.stop();
-		this.map.jumpTo({ center: lngLat(p), zoom, padding: { top: this.padTop, bottom: this.padBottom, left: 0, right: 0 } });
+		const bearing = this.targetBearing;
+		const zoom = this.goalZoom(bearing);
+		const goal = this.anchorGoal(zoom, bearing);
+		const camera = { center: this.centerFor(p, goal, zoom, bearing), zoom, bearing, padding: NO_PADDING };
+		const now = this.map.project(lngLat(p));
+		const container = this.map.getContainer();
+		const far = Math.hypot(now.x - goal.x, now.y - goal.y) > GLIDE_MAX_SCREENS * Math.hypot(container.clientWidth, container.clientHeight);
+		this.anchor = null;
+		if (far || Math.abs(this.map.getZoom() - zoom) > 4) this.map.jumpTo(camera);
+		else {
+			// The camera loop waits for the end of the glide (moveend), then takes over
+			this.easing = true;
+			this.easingUntil = performance.now() + RECENTER_MS + 400;
+			this.map.easeTo({ ...camera, duration: RECENTER_MS });
+		}
 		this.animate();
 	}
 
@@ -484,6 +563,15 @@ export class MapView {
 		} else this.map.easeTo({ bearing: 0, duration: 450 });
 	}
 
+	isFollowing(): boolean {
+		return this.follow.position;
+	}
+
+	/** The interface around the map changed size (dashboard, strips): the position keeps clear of it. */
+	refreshCamera(): void {
+		this.animate();
+	}
+
 	/** The arrow shows the heading on screen: heading - map bearing. */
 	private updateArrow(): void {
 		const angle = (this.shownHeading ?? 0) - this.map.getBearing();
@@ -491,46 +579,85 @@ export class MapView {
 		this.meArrow.style.transform = `rotate(${this.arrowAngle}deg)`;
 	}
 
-	/** Moves the camera padding towards its target (k: fraction of the way); true while it moves. */
-	private updatePadding(k: number): boolean {
-		let top = 0;
-		let bottom = 0;
-		if (this.focus) {
-			// Framing: the whole visible map, between the search bar and the dashboard
-			top = FRAME_TOP;
-			bottom = this.callbacks.bottomInset?.() ?? 0;
-		} else if (this.follow.headingUp && !this.rotatePaused && this.heading !== null) {
-			const height = this.map.getContainer().clientHeight;
-			const visible = Math.max(height - (this.callbacks.bottomInset?.() ?? 0), height / 3);
-			const y = visible * POSITION_HEIGHT;
-			if (y >= height / 2) top = 2 * y - height;
-			else bottom = height - 2 * y;
+	/**
+	 * Where the position (and a framed light) may be shown (px, in the map element): the map
+	 * left visible by the search bar and the dashboard, less the safe margins.
+	 */
+	private safeArea(): { left: number; right: number; top: number; bottom: number } {
+		const container = this.map.getContainer();
+		const width = container.clientWidth;
+		const height = container.clientHeight;
+		let top = (this.callbacks.topInset?.() ?? 0) + SAFE_MARGIN_Y;
+		let bottom = height - (this.callbacks.bottomInset?.() ?? 0) - SAFE_MARGIN_Y;
+		if (bottom - top < 60) {
+			// Hardly any map left (landscape phone): the middle of what remains
+			const middle = Math.min(Math.max((top + bottom) / 2, 30), height - 30);
+			top = middle - 30;
+			bottom = middle + 30;
 		}
-		const moving = Math.abs(top - this.padTop) > 0.5 || Math.abs(bottom - this.padBottom) > 0.5;
-		this.padTop = moving ? this.padTop + (top - this.padTop) * k : top;
-		this.padBottom = moving ? this.padBottom + (bottom - this.padBottom) * k : bottom;
-		return moving && k < 1;
+		let left = SAFE_MARGIN_X;
+		let right = width - SAFE_MARGIN_X;
+		if (right - left < 60) {
+			left = width / 2 - 30;
+			right = width / 2 + 30;
+		}
+		return { left, right, top, bottom };
+	}
+
+	/** The map turns with the direction of travel (the position then sits low on the screen) */
+	private headingUpActive(): boolean {
+		return this.follow.headingUp && !this.rotatePaused && this.heading !== null;
 	}
 
 	/**
-	 * Zoom showing the position and `light` with FRAME_MARGIN around them, on a map turned to
-	 * `bearing`, in the area left by the search bar and the dashboard.
+	 * Screen point where the position should be, at `zoom` on a map turned to `bearing`:
+	 * framing a light, the middle of the position and the light is the middle of the visible
+	 * map; heading up, the position is low on it; otherwise in its middle. Always inside the
+	 * safe area, whatever the light: the position is never hidden by the interface.
+	 */
+	private anchorGoal(zoom: number, bearing: number): { x: number; y: number } {
+		const area = this.safeArea();
+		const x = (area.left + area.right) / 2;
+		const y = (area.top + area.bottom) / 2;
+		let goal = { x, y };
+		if (this.focus) {
+			const v = this.screenVector(this.shownPos, this.focus, zoom, bearing);
+			goal = { x: x - v.x / 2, y: y - v.y / 2 };
+		} else if (this.headingUpActive()) goal = { x, y: area.top + (area.bottom - area.top) * POSITION_HEIGHT };
+		return { x: Math.min(Math.max(goal.x, area.left), area.right), y: Math.min(Math.max(goal.y, area.top), area.bottom) };
+	}
+
+	/** Vector from `from` to `to` on screen (px) at `zoom`, on a map turned to `bearing`. */
+	private screenVector(from: LatLon, to: LatLon, zoom: number, bearing: number): { x: number; y: number } {
+		const a = maplibregl.MercatorCoordinate.fromLngLat(lngLat(from));
+		const b = maplibregl.MercatorCoordinate.fromLngLat(lngLat(to));
+		const world = 512 * 2 ** zoom;
+		const r = (bearing * Math.PI) / 180;
+		const mx = (b.x - a.x) * world;
+		const my = (b.y - a.y) * world;
+		return { x: mx * Math.cos(r) + my * Math.sin(r), y: -mx * Math.sin(r) + my * Math.cos(r) };
+	}
+
+	/** Map center that shows `p` at the screen point `anchor`, at `zoom` on a map turned to `bearing`. */
+	private centerFor(p: LatLon, anchor: { x: number; y: number }, zoom: number, bearing: number): maplibregl.LngLat {
+		const container = this.map.getContainer();
+		const dx = container.clientWidth / 2 - anchor.x;
+		const dy = container.clientHeight / 2 - anchor.y;
+		const world = 512 * 2 ** zoom;
+		const r = (bearing * Math.PI) / 180;
+		const m = maplibregl.MercatorCoordinate.fromLngLat(lngLat(p));
+		return new maplibregl.MercatorCoordinate(m.x + (dx * Math.cos(r) - dy * Math.sin(r)) / world, m.y + (dx * Math.sin(r) + dy * Math.cos(r)) / world).toLngLat();
+	}
+
+	/**
+	 * Largest zoom showing the position and `light` inside the safe area, on a map turned to
+	 * `bearing`, between FRAME_MIN_ZOOM and FRAME_MAX_ZOOM.
 	 */
 	private frameZoom(light: LatLon, bearing: number): number {
-		const p = this.shownPos;
-		const cosLat = Math.cos((p.lat * Math.PI) / 180);
-		const east = (light.lon - p.lon) * 111320 * cosLat;
-		const north = (light.lat - p.lat) * 111320;
-		const b = (bearing * Math.PI) / 180;
-		// The vector from the position to the light, on screen (meters)
-		const x = Math.abs(east * Math.cos(b) - north * Math.sin(b));
-		const y = Math.abs(east * Math.sin(b) + north * Math.cos(b));
-		const container = this.map.getContainer();
-		const width = Math.max(container.clientWidth - 2 * FRAME_MARGIN, 50);
-		const height = Math.max(container.clientHeight - FRAME_TOP - (this.callbacks.bottomInset?.() ?? 0) - 2 * FRAME_MARGIN, 50);
-		const metersPerPixel = Math.max(x / width, y / height, 1e-3);
-		const zoom = Math.log2((40075016.686 * cosLat) / metersPerPixel) - 9;
-		return Math.min(Math.max(zoom, FRAME_MIN_ZOOM), FRAME_MAX_ZOOM);
+		const v = this.screenVector(this.shownPos, light, 0, bearing);
+		const area = this.safeArea();
+		const scale = Math.min((area.right - area.left) / Math.max(Math.abs(v.x), 1e-9), (area.bottom - area.top) / Math.max(Math.abs(v.y), 1e-9));
+		return Math.min(Math.max(Math.log2(scale), FRAME_MIN_ZOOM), FRAME_MAX_ZOOM);
 	}
 
 	/**
@@ -538,13 +665,49 @@ export class MapView {
 	 * the position to framing both, and back.
 	 */
 	setFocus(light: LatLon | null): void {
-		if (light && !this.focus && !this.follow.speedZoom) this.zoomBeforeFrame = this.map.getZoom();
-		if (!light && this.focus) {
-			this.focus = null;
-			this.targetZoom = this.follow.speedZoom ? this.speedZoom() : this.zoomBeforeFrame;
-			this.zoomBeforeFrame = null;
-		}
 		this.focus = light ? { lat: light.lat, lon: light.lon } : null;
+		this.animate();
+	}
+
+	// ------------------------------------------------------------ zoom scale
+
+	/**
+	 * Current zoom, and the largest zoom allowed (null: the map's): while a light is framed,
+	 * the zoom keeping it in view with the position. `auto`: the zoom follows the speed or the
+	 * framing, `offset`: how far the user moved it from there.
+	 */
+	zoomState(): { zoom: number; min: number; max: number; limit: number | null; auto: boolean; offset: number } {
+		const framing = this.follow.position && this.focus !== null;
+		const auto = this.follow.position && (framing || this.follow.speedZoom);
+		return {
+			zoom: this.map.getZoom(),
+			min: this.map.getMinZoom(),
+			max: this.map.getMaxZoom(),
+			limit: framing ? this.clampZoom(this.frameZoomBase) : null,
+			auto,
+			offset: !auto ? 0 : framing ? this.frameOffset : this.zoomOffset,
+		};
+	}
+
+	/**
+	 * Zoom chosen on the zoom scale: applied at once (around the position while following),
+	 * kept by the camera as a gesture zoom would be. Returns the zoom applied.
+	 */
+	setUserZoom(zoom: number): number {
+		const limit = this.zoomState().limit;
+		zoom = this.clampZoom(limit === null ? zoom : Math.min(zoom, limit));
+		if (this.follow.position) {
+			this.keepUserZoom(zoom);
+			this.zoomSnap = true;
+			this.animate();
+		} else this.map.jumpTo({ zoom });
+		return zoom;
+	}
+
+	/** Back to the zoom of the speed or of the framing, without the user's offset. */
+	resetUserZoom(): void {
+		if (this.focus) this.frameOffset = 0;
+		else this.zoomOffset = 0;
 		this.animate();
 	}
 
@@ -591,59 +754,70 @@ export class MapView {
 		}
 
 		const userInput = this.userMoving || this.userZooming || this.touching || now - this.wheelAt < 400;
-		if (this.follow.position && userInput) moving = true;
-		if (this.follow.position && !userInput) {
-			const camera: maplibregl.JumpToOptions = { center: lngLat(this.shownPos) as LngLatLike };
-			// Framing the next light: the camera glides to the middle of the position and the light
-			const kf = 1 - Math.exp(-dt / FRAME_TAU);
-			const blendGoal = this.focus ? 1 : 0;
-			if (Math.abs(blendGoal - this.frameBlend) > 0.001) {
-				this.frameBlend += (blendGoal - this.frameBlend) * kf;
-				moving = true;
-			} else this.frameBlend = blendGoal;
-			if (this.focus) {
-				// A new light: its shown position glides there too
-				this.shownFocus = this.shownFocus ? { lat: this.shownFocus.lat + (this.focus.lat - this.shownFocus.lat) * kf, lon: this.shownFocus.lon + (this.focus.lon - this.shownFocus.lon) * kf } : this.focus;
-				moving = true;
+		if (!this.follow.position) this.anchor = null;
+		else if (userInput || (this.easing && now < this.easingUntil)) {
+			// The camera waits; it then glides from where the gesture left the position
+			this.anchor = null;
+			moving = true;
+		} else {
+			if (this.easing) {
+				// The glide did not end (background page): the loop takes over
+				this.easing = false;
+				this.map.stop();
+				this.anchor = null;
 			}
-			if (this.shownFocus && this.frameBlend > 0) {
-				const f = this.frameBlend / 2;
-				camera.center = [this.shownPos.lon + (this.shownFocus.lon - this.shownPos.lon) * f, this.shownPos.lat + (this.shownFocus.lat - this.shownPos.lat) * f];
-				if (this.focus && !this.userZooming) {
-					this.frameZoomBase = this.frameZoom(this.shownFocus, camera.bearing ?? this.map.getBearing());
-					this.targetZoom = Math.min(Math.max(this.frameZoomBase + this.zoomOffset, this.map.getMinZoom()), this.map.getMaxZoom());
-				}
-			} else if (!this.focus) this.shownFocus = null;
-			// Bearing
-			const goal = this.rotatePaused ? this.forcedBearing : this.targetBearing;
-			if (goal !== null) {
-				const current = this.map.getBearing();
-				const diff = signedAngle(current, goal);
-				if (Math.abs(diff) > 0.05) {
-					const turn = Math.abs(diff) < 0.3 ? diff : diff * (1 - Math.exp(-dt / BEARING_TAU));
-					camera.bearing = current + turn;
-					moving = true;
-				} else if (this.rotatePaused) this.forcedBearing = null;
-			}
-			// Zoom asked by the speed
-			if (this.targetZoom !== null && !this.userZooming) {
-				const current = this.map.getZoom();
-				const diff = this.targetZoom - current;
-				if (Math.abs(diff) < 0.01) {
-					camera.zoom = this.targetZoom;
-					this.targetZoom = null;
-				} else {
-					camera.zoom = current + diff * (1 - Math.exp(-dt / ZOOM_TAU));
-					moving = true;
-				}
-			}
-			// Position low on the screen when the heading is up; the whole map while framing
-			if (this.updatePadding(1 - Math.exp(-dt / PADDING_TAU))) moving = true;
-			camera.padding = { top: this.padTop, bottom: this.padBottom, left: 0, right: 0 };
-			this.map.jumpTo(camera);
+			if (this.followCamera(dt)) moving = true;
 		}
 		this.updateArrow();
 		if (moving) this.animate();
+	}
+
+	/**
+	 * One frame of the camera following the position: bearing, zoom and the screen point of
+	 * the position glide to what the mode asks for. Returns true while they move.
+	 */
+	private followCamera(dt: number): boolean {
+		let moving = false;
+		// Bearing
+		let bearing = this.map.getBearing();
+		const goal = this.rotatePaused ? this.forcedBearing : this.targetBearing;
+		if (goal !== null) {
+			const diff = signedAngle(bearing, goal);
+			if (Math.abs(diff) > 0.05) {
+				bearing += Math.abs(diff) < 0.3 ? diff : diff * (1 - Math.exp(-dt / BEARING_TAU));
+				moving = true;
+			} else {
+				bearing = goal;
+				if (this.rotatePaused) this.forcedBearing = null;
+			}
+		}
+		// Zoom of the mode (speed, framing or the user's), at once after the zoom scale
+		const zoomGoal = this.goalZoom(bearing);
+		let zoom = this.map.getZoom();
+		if (this.zoomSnap || Math.abs(zoomGoal - zoom) < 0.005) zoom = zoomGoal;
+		else {
+			zoom += (zoomGoal - zoom) * (1 - Math.exp(-dt / ZOOM_TAU));
+			moving = true;
+		}
+		this.zoomSnap = false;
+		// Screen point of the position: from where it is now (start, after a gesture) to its place
+		const anchorGoal = this.anchorGoal(zoom, bearing);
+		if (!this.anchor) {
+			const p = this.map.project(lngLat(this.shownPos));
+			const container = this.map.getContainer();
+			const far = Math.hypot(p.x - anchorGoal.x, p.y - anchorGoal.y) > GLIDE_MAX_SCREENS * Math.hypot(container.clientWidth, container.clientHeight);
+			this.anchor = far ? anchorGoal : { x: p.x, y: p.y };
+		}
+		const dx = anchorGoal.x - this.anchor.x;
+		const dy = anchorGoal.y - this.anchor.y;
+		if (Math.hypot(dx, dy) < 0.3) this.anchor = anchorGoal;
+		else {
+			const k = 1 - Math.exp(-dt / ANCHOR_TAU);
+			this.anchor = { x: this.anchor.x + dx * k, y: this.anchor.y + dy * k };
+			moving = true;
+		}
+		this.map.jumpTo({ center: this.centerFor(this.shownPos, this.anchor, zoom, bearing), zoom, bearing, padding: NO_PADDING });
+		return moving;
 	}
 
 	// ------------------------------------------------------------ lights
@@ -737,8 +911,7 @@ export class MapView {
 
 	private stopFollowing(): void {
 		this.follow = { ...this.follow, position: false };
-		this.targetZoom = null;
-		this.padTop = this.padBottom = 0;
+		this.anchor = null;
 	}
 
 	/** Centers the map on a point (zoom at least `minZoom`), without following the position. */

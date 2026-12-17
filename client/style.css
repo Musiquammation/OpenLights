@@ -264,6 +264,109 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 .maplibregl-ctrl-group:not(:empty) { border: 0; box-shadow: var(--shadow); border-radius: var(--r); overflow: hidden; }
 .maplibregl-ctrl-group button { width: 40px; height: 40px; }
 
+/* zoom scale (touch screens): a finger on the right edge shows it, sliding it zooms */
+.zoom-edge, .zoom-scale {
+	position: fixed;
+	right: 0;
+	top: calc(var(--top) + 86px);
+	/* above the side buttons (compass, ◎, record) */
+	bottom: calc(var(--dash-h, 200px) + 22px + var(--bottom) + 166px);
+}
+.zoom-edge { z-index: 14; width: 30px; display: none; touch-action: none; }
+@media (hover: none) and (pointer: coarse) {
+	.zoom-edge { display: block; }
+}
+.zoom-scale {
+	z-index: 16;
+	width: 120px;
+	pointer-events: none;
+	opacity: 0;
+	transform: translateX(10px);
+	transition: opacity 0.25s ease, transform 0.25s ease;
+}
+.zoom-scale.on { opacity: 1; transform: none; transition-duration: 0.12s; }
+.zs-track {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	right: 12px;
+	width: 6px;
+	border-radius: 3px;
+	background: rgb(18 18 18 / 0.55);
+	box-shadow: 0 0 0 1px rgb(255 255 255 / 0.7);
+}
+/* one tick per zoom level */
+.zs-track::before {
+	content: "";
+	position: absolute;
+	inset: 0 -5px;
+	background: repeating-linear-gradient(to bottom, rgb(18 18 18 / 0.55) 0 1.5px, transparent 1.5px calc(100% / var(--levels, 7.5)));
+	-webkit-mask: linear-gradient(to right, black 3px, transparent 3px calc(100% - 3px), black calc(100% - 3px));
+	mask: linear-gradient(to right, black 3px, transparent 3px calc(100% - 3px), black calc(100% - 3px));
+}
+/* zooms that would push the framed light out of view */
+.zs-locked {
+	position: absolute;
+	top: 0;
+	left: -4px;
+	right: -4px;
+	height: 0;
+	border-radius: 7px 7px 0 0;
+	border-bottom: 2px solid var(--blue);
+	background: repeating-linear-gradient(-45deg, rgb(255 255 255 / 0.9) 0 3px, rgb(31 91 168 / 0.45) 3px 6px);
+	display: none;
+}
+.zoom-scale.limited .zs-locked { display: block; }
+.zs-locked span {
+	position: absolute;
+	right: 22px;
+	bottom: -9px;
+	white-space: nowrap;
+	font: 600 11px/1 var(--font);
+	color: var(--blue);
+	background: var(--paper);
+	border-radius: 4px;
+	padding: 2px 5px;
+	box-shadow: var(--shadow);
+}
+.zs-thumb {
+	position: absolute;
+	top: -11px;
+	left: -8px;
+	width: 22px;
+	height: 22px;
+	border-radius: 50%;
+	background: var(--paper);
+	border: 3px solid var(--blue);
+	box-shadow: var(--shadow);
+}
+.zs-label {
+	position: absolute;
+	right: 30px;
+	top: 50%;
+	translate: 0 -50%;
+	white-space: nowrap;
+	font: 700 15px/1 var(--font-num);
+	color: white;
+	background: var(--ink);
+	border-radius: 6px;
+	padding: 5px 7px;
+}
+.zs-auto {
+	position: absolute;
+	right: 30px;
+	bottom: -6px;
+	display: none;
+	padding: 6px 10px;
+	border-radius: 6px;
+	background: var(--blue);
+	color: white;
+	font: 600 13px/1 var(--font);
+	box-shadow: var(--shadow);
+}
+.zs-auto.shown { display: block; }
+.zoom-scale.on .zs-auto { pointer-events: auto; }
+
 .debug {
 	position: fixed;
 	z-index: 15;

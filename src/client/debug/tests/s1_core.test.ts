@@ -4,6 +4,7 @@ import { Clock, clock } from "@/client/app/clock";
 import { angleDiff, bearing, destination, haversine, pointAlong, polylineLength, projectOnPolyline, slicePolyline } from "@/client/app/geo";
 import { rotationUnlocked } from "@/client/app/map/gestures";
 import { tileKey, tilesAround, VECTOR_MAX_ZOOM } from "@/client/app/map/offlineTiles";
+import { formatSpan, scaleFraction } from "@/client/app/map/zoomScale";
 import { nearestRoad, placedLight, placeOnRoad, slideTo } from "@/client/app/model/placement";
 import type { Road } from "@/client/app/net/api";
 import { options, parseLatLon } from "@/client/app/options";
@@ -134,5 +135,16 @@ describe("map", () => {
 		const tiles = tilesAround({ lat: 48.8, lon: 2.43 }, 2, 12, 18);
 		expect(Math.max(...tiles.map((t) => t.z))).toBe(VECTOR_MAX_ZOOM);
 		expect(tileKey(14, 1, 2)).toBe("v/14/1/2");
+	});
+
+	it("places the zooms on the zoom scale (closer at the top) and names its span", () => {
+		expect(scaleFraction(18.5)).toBe(0);
+		expect(scaleFraction(11)).toBe(1);
+		expect(scaleFraction(25)).toBe(0);
+		expect(scaleFraction(14.75)).toBeCloseTo(0.5);
+		expect(formatSpan(347)).toBe("350 m");
+		expect(formatSpan(3)).toBe("10 m");
+		expect(formatSpan(1240)).toBe("1.2 km");
+		expect(formatSpan(23400)).toBe("23 km");
 	});
 });

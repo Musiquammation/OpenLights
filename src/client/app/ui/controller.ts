@@ -6,6 +6,7 @@ import { clock } from "@/client/app/clock";
 import { Geocoder, type Place } from "@/client/app/geocoding";
 import { destination, haversine, polylineLength, projectOnPolyline, slicePolyline, type LatLon } from "@/client/app/geo";
 import { MapView } from "@/client/app/map/mapView";
+import { mountZoomScale } from "@/client/app/map/zoomScale";
 import { clearTiles, countTiles, downloadTiles, tilesAround } from "@/client/app/map/offlineTiles";
 import { predict } from "@/client/app/model/prediction";
 import { formatRange, speedRanges } from "@/client/app/model/speedAdvice";
@@ -114,6 +115,15 @@ export class Controller {
 					this.toast("Map no longer follows you (tap ◎ to recenter)");
 				}
 			},
+			topInset: () => {
+				// The search bar and the strips under it (hidden ones measure 0)
+				let bottom = 0;
+				for (const el of document.querySelectorAll(".top > .search, .top > .strip")) {
+					const rect = el.getBoundingClientRect();
+					if (rect.height) bottom = Math.max(bottom, rect.bottom);
+				}
+				return Math.max(0, bottom - mapElement.getBoundingClientRect().top);
+			},
 			bottomInset: () => {
 				const dash = document.querySelector(".dash")?.getBoundingClientRect();
 				return dash && dash.height ? Math.max(0, mapElement.getBoundingClientRect().bottom - dash.top) : 0;
@@ -126,6 +136,11 @@ export class Controller {
 			},
 			onViewChange: (bounds, zoom) => this.onViewChange(bounds, zoom),
 		});
+
+		// The position keeps clear of the interface when it changes size (dashboard, strips)
+		const insets = new ResizeObserver(() => this.map.refreshCamera());
+		for (const el of document.querySelectorAll(".dash, .top")) insets.observe(el);
+		mountZoomScale(this.map);
 
 		// Debug mode: the MapLibre map is reachable from the console
 		if (options.DEBUG) Object.assign(window, { openlightsMap: this.map.map, openlightsView: this.map });
@@ -844,6 +859,9 @@ export class Controller {
 		const clean = saveSettings(this.ui.settings);
 		Object.assign(this.ui.settings, clean);
 		this.store.cacheEnabled = clean.cacheServerData;
+		// The camera follows the new settings at once, not at the next GPS fix
+		if (clean.followPosition && !this.map.isFollowing() && this.lastFix) this.map.center(this.lastFix);
+		this.map.setFollow({ position: clean.followPosition, headingUp: clean.headingUp, speedZoom: clean.speedZoom });
 		this.fetcher.reset();
 		this.viewFetcher.reset();
 		if (previousCache && !clean.cacheServerData) this.toast("Server data will no longer be kept on this device");
