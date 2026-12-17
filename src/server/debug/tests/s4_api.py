@@ -367,6 +367,24 @@ class AdminLightsTest(unittest.TestCase):
 		self.assertEqual(self.db.count_lights(), count)
 		self.assertEqual(self.stored(light_id), moved)
 
+	def test_delete_survives_import(self):
+		light_id = self.db.lights_in_circle(LAT + 0.02, LON, 1)[0].id
+		api.post_events(self.ctx, pb.EventBatch(events=[pb.LightEvent(light_id=light_id, date_ms=1000, type=pb.SG, user_id=USER)]))
+		count = self.db.count_lights()
+		self.assertEqual(api.admin_delete_light(self.ctx, pb.LightDelete(id=light_id)).id, light_id)
+		self.assertEqual(self.db.count_lights(), count - 1)
+		self.assertEqual(self.db.lights_by_ids([light_id]), [])
+		self.assertEqual(self.db.lights_in_circle(LAT + 0.02, LON, 1), [])
+		self.assertEqual(self.db.count_light_events(light_id), 1)  # the events are kept
+		# no more events, no second deletion, and an import does not bring it back
+		ack = api.post_events(self.ctx, pb.EventBatch(events=[pb.LightEvent(light_id=light_id, date_ms=2000, type=pb.SR, user_id=USER)]))
+		self.assertEqual(ack.accepted, 0)
+		with self.assertRaises(api.ApiError):
+			api.admin_delete_light(self.ctx, pb.LightDelete(id=light_id))
+		import_data(self.db, self.cfg, OVERPASS)
+		self.assertEqual(self.db.count_lights(), count - 1)
+		self.assertEqual(self.db.lights_in_circle(LAT + 0.02, LON, 1), [])
+
 	def test_http_needs_the_key(self):
 		self.cfg.host, self.cfg.admin_key = "127.0.0.1", "k"
 		server = create_server(self.cfg, self.db, port=0)
@@ -387,6 +405,7 @@ class AdminLightsTest(unittest.TestCase):
 			status, ack = post("/api/admin/check", pb.HealthRequest(), "wrong")
 			self.assertEqual((status, ack.ok, ack.message), (403, False, "bad admin key"))
 			self.assertEqual(post("/api/admin/lights", pb.LightEdit(), "wrong")[0], 403)
+			self.assertEqual(post("/api/admin/lights/delete", pb.LightDelete(id=1), "wrong")[0], 403)
 			self.cfg.admin_key = ""
 			self.assertEqual(post("/api/admin/check", pb.HealthRequest(), "")[0], 404)
 		finally:

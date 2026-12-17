@@ -19,10 +19,12 @@ description: Layout, conventions and commands of the OpenLights repository (Capa
   builds the schedule and P(red) from it, and falls back on the **basic** estimator (most
   recent durations) without an estimate or when live reports contradict it.
 - Admin mode (Settings → Admin key = the server's `ADMIN_KEY`): purple tools create a light
-  (`+` button) or move one (its sheet → Move) along a road; roads come from Overpass through
+  (`+` button), move one (its sheet → Move) along a road or delete one (its sheet → Delete, after a
+  `confirm`); roads come from Overpass through
   `/api/admin/roads`, the server snaps the light and computes its approach road
   (`importer.place_light`). Such lights are `manual`: an OSM import never moves them; a created
-  light has a negative `osm_node_id`.
+  light has a negative `osm_node_id`. A deleted light is only flagged (`lights.deleted`, and `manual`
+  so an import keeps it deleted): every query skips it, its events stay.
 - Each light knows the OSM way it stands on (the way of its approach): `lights.road` (JSON),
   `Light.road` (`LightRoad`: name, ref, highway, maxspeed, oneway, lanes), filled by the import
   (`importer.road_of`, `IMPORT_VERSION` 3) and by `place_light`. Older databases need

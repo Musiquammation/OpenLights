@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS lights (
 	-- JSON {way_id, name, ref, highway, maxspeed, oneway, lanes}: the OSM way the light
 	-- stands on (the road of its approach), '' when unknown
 	road TEXT NOT NULL DEFAULT '',
+	-- 1: deleted by an admin. The row and its events are kept (an OSM import does not bring
+	-- the light back), but no query returns it any more
+	deleted INTEGER NOT NULL DEFAULT 0,
 	UNIQUE (osm_node_id, approach_key)
 );
 CREATE INDEX IF NOT EXISTS lights_position ON lights(lat, lon);
@@ -158,6 +161,8 @@ class Database:
 				c.execute("ALTER TABLE lights ADD COLUMN manual INTEGER NOT NULL DEFAULT 0")
 			if "road" not in columns:
 				c.execute("ALTER TABLE lights ADD COLUMN road TEXT NOT NULL DEFAULT ''")
+			if "deleted" not in columns:
+				c.execute("ALTER TABLE lights ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
 
 	def connection(self) -> sqlite3.Connection:
 		if self.path == ":memory:":
@@ -248,7 +253,7 @@ class Database:
 	# ------------------------------------------------------------ lights
 
 	def count_lights(self) -> int:
-		return self.connection().execute("SELECT COUNT(*) FROM lights").fetchone()[0]
+		return self.connection().execute("SELECT COUNT(*) FROM lights WHERE deleted = 0").fetchone()[0]
 
 	def count_events(self) -> int:
 		return self.connection().execute("SELECT COUNT(*) FROM events").fetchone()[0]
@@ -302,10 +307,16 @@ class Database:
 				(lat, lon, approach_bearing, _encode_path(approach_path), _encode_road(road), light_id),
 			)
 
+	def delete_light(self, light_id: int) -> None:
+		"""Deletes a light (admin): it is hidden, its events are kept. It is marked manual so an
+		OSM import leaves it deleted, and it leaves its intersection."""
+		with self.connection() as c:
+			c.execute("UPDATE lights SET deleted = 1, manual = 1, intersection_id = NULL WHERE id = ?", (light_id,))
+
 	def lights_in_bbox(self, south: float, west: float, north: float, east: float) -> list[LightRow]:
 		rows = self.connection().execute(
 			"SELECT id, osm_node_id, lat, lon, approach_bearing, COALESCE(intersection_id, 0), approach_path, road FROM lights "
-			"WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
+			"WHERE deleted = 0 AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
 			(south, north, west, east),
 		).fetchall()
 		return [_light_row(row) for row in rows]
@@ -316,13 +327,16 @@ class Database:
 		marks = ",".join("?" * len(ids))
 		rows = self.connection().execute(
 			"SELECT id, osm_node_id, lat, lon, approach_bearing, COALESCE(intersection_id, 0), approach_path, road "
-			f"FROM lights WHERE id IN ({marks})",
+			f"FROM lights WHERE deleted = 0 AND id IN ({marks})",
 			ids,
 		).fetchall()
 		return [_light_row(row) for row in rows]
 
 	def light_exists(self, light_id: int) -> bool:
-		return self.connection().execute("SELECT 1 FROM lights WHERE id = ?", (light_id,)).fetchone() is not None
+		return self.connection().execute("SELECT 1 FROM lights WHERE id = ? AND deleted = 0", (light_id,)).fetchone() is not None
+
+	def light_deleted(self, light_id: int) -> bool:
+		return self.connection().execute("SELECT 1 FROM lights WHERE id = ? AND deleted = 1", (light_id,)).fetchone() is not None
 
 	def lights_in_circle(self, lat: float, lon: float, radius: float) -> list[LightRow]:
 		south, west, north, east = geo.bbox_around([(lat, lon)], radius)
@@ -362,7 +376,7 @@ class Database:
 		for iid, (lat, lon) in centers.items():
 			grid.setdefault(key(lat, lon), []).append(iid)
 
-		orphans = c.execute("SELECT id, lat, lon FROM lights WHERE intersection_id IS NULL ORDER BY id").fetchall()
+		orphans = c.execute("SELECT id, lat, lon FROM lights WHERE intersection_id IS NULL AND deleted = 0 ORDER BY id").fetchall()
 		for light_id, lat, lon in orphans:
 			ki, kj = key(lat, lon)
 			best, best_d = None, cluster_m
@@ -396,7 +410,7 @@ class Database:
 		)
 
 	def intersection_light_ids(self, intersection_id: int) -> set[int]:
-		rows = self.connection().execute("SELECT id FROM lights WHERE intersection_id = ?", (intersection_id,))
+		rows = self.connection().execute("SELECT id FROM lights WHERE intersection_id = ? AND deleted = 0", (intersection_id,))
 		return {row[0] for row in rows}
 
 	# ------------------------------------------------------------ events

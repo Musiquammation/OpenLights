@@ -598,6 +598,27 @@ export class Controller {
 		}
 	}
 
+	/** Deletes a light (admin), after confirmation. */
+	async deleteLight(id: number): Promise<void> {
+		const api = this.deps.api;
+		if (!api || !this.ui.admin.verified) return;
+		const sure = window.confirm(`Delete light #${id}?\n\nIt disappears from the map for everyone. Its reports are kept on the server.`);
+		if (!sure) return;
+		try {
+			await api.adminDeleteLight(id);
+		} catch (error) {
+			this.toast(`Not deleted: ${(error as Error).message}`, "error");
+			return;
+		}
+		if (this.ui.manualTargetId === id) this.ui.manualTargetId = null;
+		if (this.currentTarget?.light.id === id) this.currentTarget = null;
+		await this.store.remove(id);
+		this.ui.panel = null;
+		this.updateTargetView();
+		this.toast(`Light #${id} deleted`, "ok");
+		this.refreshMap();
+	}
+
 	cancelEdit(): void {
 		this.ui.edit = { active: false, lightId: null, step: "loading", roadName: "", canFlip: false };
 		this.editRoads = [];
@@ -959,6 +980,7 @@ export function createActions(c: Controller) {
 		forgetAdmin: () => c.forgetAdmin(),
 		createLight: () => c.startEdit(null),
 		moveLight: (id: number) => c.startEdit(id),
+		deleteLight: (id: number) => c.deleteLight(id),
 		flipEdit: () => c.flipEdit(),
 		saveEdit: () => c.saveEdit(),
 		cancelEdit: () => c.cancelEdit(),

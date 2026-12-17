@@ -230,6 +230,9 @@ def post_events(ctx: Context, request: pb.EventBatch) -> pb.Ack:
 	rows = []
 	for event in request.events:
 		check_user(event.user_id)
+		# A device may still show a light an admin deleted: drop its events, keep the others
+		if ctx.db.light_deleted(event.light_id):
+			continue
 		if not ctx.db.light_exists(event.light_id):
 			raise ApiError(f"unknown light {event.light_id}")
 		if not event.date_ms > 0:
@@ -360,6 +363,15 @@ def admin_save_light(ctx: Context, request: pb.LightEdit) -> pb.Ack:
 	return pb.Ack(ok=True, accepted=1, id=light_id)
 
 
+def admin_delete_light(ctx: Context, request: pb.LightDelete) -> pb.Ack:
+	"""Deletes a light: no query returns it any more, its events are kept."""
+	if not ctx.db.light_exists(request.id):
+		raise ApiError(f"unknown light {request.id}")
+	ctx.db.delete_light(request.id)
+	log.warning("admin: light %d deleted", request.id)
+	return pb.Ack(ok=True, accepted=1, id=request.id)
+
+
 # path -> (request type, handler)
 ROUTES = {
 	"/api/health": (pb.HealthRequest, health),
@@ -376,4 +388,5 @@ ADMIN_ROUTES = {
 	"/api/admin/check": (pb.HealthRequest, admin_check),
 	"/api/admin/roads": (pb.Box, admin_roads),
 	"/api/admin/lights": (pb.LightEdit, admin_save_light),
+	"/api/admin/lights/delete": (pb.LightDelete, admin_delete_light),
 }

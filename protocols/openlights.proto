@@ -243,3 +243,10 @@ message LightEdit {
 	double approach_bearing = 3; // bearing of the traffic facing the light
 	int64 osm_way_id = 4; // 0: nearest road
 }
+
+// POST /api/admin/lights/delete -> Ack (id of the light)
+// Deletes a light: no query returns it any more, its new events are dropped; the server
+// keeps it and its events, and an OSM import does not bring it back.
+message LightDelete {
+	uint32 id = 1;
+}

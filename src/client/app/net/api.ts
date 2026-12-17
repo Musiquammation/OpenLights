@@ -173,4 +173,9 @@ export class Api {
 	async adminSaveLight(edit: LightEdit): Promise<number> {
 		return (await this.call<{ id: number }>("/api/admin/lights", "LightEdit", "Ack", edit, 200_000)).id;
 	}
+
+	/** Deletes a light (the server keeps its events). */
+	async adminDeleteLight(id: number): Promise<void> {
+		await this.call("/api/admin/lights/delete", "LightDelete", "Ack", { id });
+	}
 }

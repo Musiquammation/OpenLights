@@ -67,6 +67,13 @@ export class LightStore {
 		}
 	}
 
+	/** Forgets a light (deleted by an admin), in memory and on the device. */
+	async remove(lightId: number): Promise<void> {
+		if (!this.lights.delete(lightId)) return;
+		this.changed();
+		if (this.db) await this.db.delete("lights", lightId);
+	}
+
 	/** Adds an event created on this device (visible immediately in predictions). */
 	addLocalEvent(event: LightEvent): void {
 		const light = this.lights.get(event.lightId);

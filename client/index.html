@@ -301,6 +301,7 @@
 					<button class="btn" @click="a.startLink(ui.detail.id)">Link with…</button>
 					<button class="btn" @click="a.openPhases(ui.detail.id)">Intersection phases</button>
 					<button class="btn admin" x-show="ui.admin.verified" @click="a.moveLight(ui.detail.id)">Move</button>
+					<button class="btn admin" x-show="ui.admin.verified" @click="a.deleteLight(ui.detail.id)">Delete</button>
 				</div>
 				<h3>Report an outage</h3>
 				<div class="row-buttons">
