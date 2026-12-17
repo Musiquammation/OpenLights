@@ -628,6 +628,10 @@ class Database:
 				(light_id, event_count, computed_ms, data),
 			)
 
+	def delete_rhythms(self, light_ids: list[int]) -> None:
+		with self.connection() as c:
+			c.executemany("DELETE FROM rhythms WHERE light_id = ?", [(lid,) for lid in light_ids])
+
 	def count_light_events(self, light_id: int) -> int:
 		return self.connection().execute("SELECT COUNT(*) FROM events WHERE light_id = ?", (light_id,)).fetchone()[0]
 

@@ -80,7 +80,7 @@ def _fill_light(ctx: Context, light: LightRow, out: pb.Light, max_events: int) -
 		e = out.events.add()
 		e.light_id, e.date_ms, e.type, e.user_id = event.light_id, event.date_ms, event.type, event.user_id
 	out.total_events = ctx.db.count_light_events(light.id)
-	estimate = light_rhythm(ctx, light.id, out.total_events)
+	estimate = light_rhythm(ctx, light.id)
 	if estimate is not None:
 		out.rhythm.CopyFrom(estimate)
 	for light_id, kind, user_id, date_ms in ctx.db.open_outages(light.id):
@@ -88,12 +88,30 @@ def _fill_light(ctx: Context, light: LightRow, out: pb.Light, max_events: int) -
 		o.light_id, o.kind, o.user_id, o.date_ms = light_id, kind, user_id, date_ms
 
 
-def compute_rhythm(ctx: Context, light_id: int, total_events: int) -> dict | None:
-	"""Estimates the rhythm of a light from its history (JSON-able dict, dates in ms)."""
+def sync_members(ctx: Context, light_id: int) -> list[int]:
+	"""The light and every light synchronized with it (transitively through the groups), sorted."""
+	members = {light_id}
+	frontier = [light_id]
+	while frontier:
+		found = {lid for _, ids, _, _ in ctx.db.groups_of_lights(frontier) for lid in ids} - members
+		members |= found
+		frontier = sorted(found)
+	return sorted(members)
+
+
+def compute_rhythm(ctx: Context, light_ids: list[int], total_events: int) -> dict | None:
+	"""Estimates the rhythm shared by synchronized lights from their merged history
+	(JSON-able dict, dates in ms)."""
 	cfg = ctx.cfg
 	zone = ZoneInfo(cfg.time_zone)
 	since = now_ms() - cfg.rhythm_history_days * 86_400_000
-	events = ctx.db.light_history(light_id, since)
+	# A user's epoch is what they saw at one light: key the users per light, so that taps of
+	# one user on two lights of the group do not look like a corrupted epoch
+	events = sorted(
+		(date_ms, kind, f"{user_id}@{light_id}" if len(light_ids) > 1 else user_id)
+		for light_id in light_ids
+		for date_ms, kind, user_id in ctx.db.light_history(light_id, since)
+	)
 	if sum(1 for _, kind, _ in events if kind in SWITCH_TYPES) < MIN_RHYTHM_EVENTS:
 		return None
 	result = rhythm.estimate_light(events, zone)
@@ -109,22 +127,27 @@ def compute_rhythm(ctx: Context, light_id: int, total_events: int) -> dict | Non
 	}
 
 
-def light_rhythm(ctx: Context, light_id: int, total_events: int) -> pb.LightRhythm | None:
+def light_rhythm(ctx: Context, light_id: int) -> pb.LightRhythm | None:
 	"""The rhythm of a light, from the cache when no event arrived since (or when it was
-	computed less than RHYTHM_REFRESH_S ago: a busy light is not re-estimated at every query)."""
+	computed less than RHYTHM_REFRESH_S ago: a busy light is not re-estimated at every query).
+	Synchronized lights share one estimate, from all their events, cached under the
+	smallest id of the group: they get exactly the same cycle and anchors."""
+	members = sync_members(ctx, light_id)
+	key = members[0]
+	total_events = sum(ctx.db.count_light_events(lid) for lid in members)
 	now = now_ms()
-	cached = ctx.db.get_rhythm(light_id)
+	cached = ctx.db.get_rhythm(key)
 	if cached and (cached[0] == total_events or now - cached[1] < ctx.cfg.rhythm_refresh_s * 1000):
 		count, computed, text = cached
 		data = json.loads(text)
 	else:
 		count, computed = total_events, now
 		try:
-			data = compute_rhythm(ctx, light_id, total_events)
+			data = compute_rhythm(ctx, members, total_events)
 		except Exception:  # an estimation bug must not break the query
 			log.exception("rhythm estimation of light %d failed", light_id)
 			data = None
-		ctx.db.set_rhythm(light_id, count, computed, json.dumps(data))
+		ctx.db.set_rhythm(key, count, computed, json.dumps(data))
 	if data is None:
 		return None
 	out = pb.LightRhythm(time_zone=data["time_zone"], orange_ms=data["orange"] * 1000, computed_ms=computed, event_count=count)
@@ -235,6 +258,8 @@ def post_group(ctx: Context, request: pb.SyncGroup) -> pb.Ack:
 		if not ctx.db.light_exists(light_id):
 			raise ApiError(f"unknown light {light_id}")
 	gid = ctx.db.add_group(ids, request.user_id, request.date_ms or now_ms())
+	# The lights now share one estimate: drop the ones computed light by light
+	ctx.db.delete_rhythms(sorted({lid for light_id in ids for lid in sync_members(ctx, light_id)}))
 	return pb.Ack(ok=True, accepted=1, id=gid)
 
 

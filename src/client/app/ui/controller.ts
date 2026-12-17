@@ -455,7 +455,7 @@ export class Controller {
 		if (!light) return;
 		const now = clock.now();
 		const events = this.store.eventsFor(id);
-		const prediction = predict(events, now, light.outages.some((o) => !o.resolved), light.rhythm ?? null);
+		const prediction = predict(events, now, light.outages.some((o) => !o.resolved), this.store.rhythmFor(id));
 		const s = prediction.schedule;
 		this.ui.detail = {
 			id,

@@ -3,7 +3,7 @@
 
 import type { LightsResult } from "@/client/app/net/api";
 import { predict, type Prediction } from "@/client/app/model/prediction";
-import type { Intersection, Light, LightEvent, SyncGroup } from "@/client/app/model/types";
+import type { Intersection, Light, LightEvent, LightRhythm, SyncGroup } from "@/client/app/model/types";
 import { clearSyncCache, type Database } from "@/client/app/storage/db";
 
 /** Maximum number of events kept in memory per light. */
@@ -102,10 +102,21 @@ export class LightStore {
 		return others.length ? mergeEvents(own, others) : own;
 	}
 
+	/** Rhythm shared by a light and its synchronized partners: the server estimates one for
+	 * the whole group, take the most recent copy so they all switch at exactly the same dates. */
+	rhythmFor(lightId: number): LightRhythm | null {
+		let best: LightRhythm | null = null;
+		for (const id of [lightId, ...this.partners(lightId)]) {
+			const rhythm = this.lights.get(id)?.rhythm ?? null;
+			if (rhythm && (!best || rhythm.computedMs > best.computedMs)) best = rhythm;
+		}
+		return best;
+	}
+
 	predict(lightId: number, now: number): Prediction {
 		const light = this.lights.get(lightId);
 		const outage = !!light?.outages.some((o) => !o.resolved);
-		return predict(this.eventsFor(lightId), now, outage, light?.rhythm ?? null);
+		return predict(this.eventsFor(lightId), now, outage, this.rhythmFor(lightId));
 	}
 
 	lightsOfIntersection(intersectionId: number): Light[] {

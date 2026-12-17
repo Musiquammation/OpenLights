@@ -140,13 +140,14 @@ class ApiTest(unittest.TestCase):
 		with self.assertRaises(api.ApiError):
 			api.post_phases(self.ctx, pb.PhaseOrder(intersection_id=iid, user_id=USER, phases=[pb.Phase(light_ids=[9999])]))
 
-	def post_simulation(self, light_id, plans):
-		"""A day of simulated reports on `light_id`, ending yesterday at local midnight."""
+	def post_simulation(self, light_id, plans, other_id=None):
+		"""A day of simulated reports on `light_id`, ending yesterday at local midnight
+		(half of the users on `other_id`, when given)."""
 		zone = ZoneInfo(self.cfg.time_zone)
 		today = math.floor(rhythm.to_local(now_ms(), zone) / rhythm.DAY) * rhythm.DAY
 		events = [
 			pb.LightEvent(
-				light_id=light_id,
+				light_id=other_id if other_id is not None and int(ts.user.removeprefix("user")) % 2 else light_id,
 				date_ms=rhythm.from_local(ts.date, zone),
 				type=ts.event,
 				user_id=hashlib.sha256(ts.user.encode()).hexdigest(),
@@ -177,6 +178,19 @@ class ApiTest(unittest.TestCase):
 		batch = pb.EventBatch(events=[pb.LightEvent(light_id=light_id, date_ms=now_ms(), type=pb.SG, user_id=USER)])
 		api.post_events(self.ctx, batch)
 		self.assertGreater(self.light(light_id).rhythm.computed_ms, estimate.computed_ms)
+
+	def test_synchronized_lights_share_the_rhythm(self):
+		self.cfg.rhythm_refresh_s = 3600
+		first, second = [l.id for l in self.circle().lights[:2]]
+		self.post_simulation(first, [(0, 50, 20)], second)
+		separate = self.light(first).rhythm  # cached light by light
+		api.post_group(self.ctx, pb.SyncGroup(light_ids=[first, second], user_id=USER))
+		a, b = self.light(first).rhythm, self.light(second).rhythm
+		self.assertEqual(a.event_count, self.light(first).total_events + self.light(second).total_events)
+		self.assertGreater(a.event_count, separate.event_count)
+		self.assertEqual(a, b)
+		self.assertEqual(a.timeslots[0].cycle_ms, 70_000)
+		self.assertAlmostEqual(a.timeslots[0].red_ms, 50_000, delta=600)
 
 	def test_rhythm_refresh_is_throttled(self):
 		self.cfg.rhythm_refresh_s = 3600
