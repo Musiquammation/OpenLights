@@ -115,9 +115,29 @@ describe("destination search", () => {
 		const places = await geocoder.search("veterinaire", { lat: 48.8073, lon: 2.438 });
 		expect(urls[0]).toContain("/search?q=veterinaire");
 		expect(urls[0]).toContain("viewbox=");
-		expect(places[0]).toMatchObject({ label: "École Nationale Vétérinaire d'Alfort", detail: "Avenue du Général de Gaulle, 94700 Maisons-Alfort" });
-		expect(places[1].label).toBe("12 Avenue du Général Leclerc");
-		expect(places[1].distance).toBeLessThan(50);
+		expect(urls[0]).toContain("bounded=1");
+		expect(urls).toHaveLength(1);
+		expect(places[0].label).toBe("12 Avenue du Général Leclerc");
+		expect(places[0].distance).toBeLessThan(50);
+		expect(places[1]).toMatchObject({ label: "École Nationale Vétérinaire d'Alfort", detail: "Avenue du Général de Gaulle, 94700 Maisons-Alfort" });
+	});
+
+	it("widens the search when nothing is found nearby", async () => {
+		vi.useFakeTimers();
+		const urls: string[] = [];
+		const geocoder = new Geocoder("http://geo", async (url) => {
+			urls.push(String(url));
+			return new Response(urls.length < 3 ? "[]" : JSON.stringify(answer));
+		});
+		const search = geocoder.search("veterinaire", { lat: 48.8073, lon: 2.438 });
+		await vi.advanceTimersByTimeAsync(3000);
+		const places = await search;
+		vi.useRealTimers();
+		expect(urls).toHaveLength(3);
+		expect(urls[0]).toContain("bounded=1");
+		expect(urls[1]).toContain("bounded=1");
+		expect(urls[2]).not.toContain("viewbox=");
+		expect(places).toHaveLength(2);
 	});
 
 	it("ignores short queries and spaces requests by one second", async () => {

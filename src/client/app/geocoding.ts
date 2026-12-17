@@ -23,30 +23,50 @@ interface NominatimResult {
 }
 
 const MIN_INTERVAL_MS = 1100;
+/** search boxes around the position (half-size), widest last; then anywhere */
+const SEARCH_RADII_KM = [20, 100];
 
 export class Geocoder {
 	private lastRequest = 0;
 
 	constructor(private readonly baseUrl: string, private readonly fetcher: typeof fetch = (...a) => fetch(...a), private readonly language = typeof navigator !== "undefined" ? navigator.language : "en") {}
 
+	/**
+	 * Searches around `near` first: inside a ~20 km box, then ~100 km, then
+	 * anywhere if nothing was found closer. Nearby results come nearest first.
+	 */
 	async search(query: string, near: LatLon | null, signal?: AbortSignal, limit = 6): Promise<Place[]> {
 		const q = query.trim();
 		if (q.length < 3) return [];
+		const radiiKm = near ? [...SEARCH_RADII_KM, null] : [null];
+		for (const radiusKm of radiiKm) {
+			const results = await this.request(q, near, radiusKm, limit, signal);
+			if (signal?.aborted) return [];
+			if (results.length === 0) continue;
+			const places = results.map((r) => toPlace(r, near));
+			if (radiusKm !== null) places.sort((a, b) => a.distance! - b.distance!);
+			return places;
+		}
+		return [];
+	}
+
+	private async request(q: string, near: LatLon | null, radiusKm: number | null, limit: number, signal?: AbortSignal): Promise<NominatimResult[]> {
 		const wait = this.lastRequest + MIN_INTERVAL_MS - Date.now();
 		if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
 		if (signal?.aborted) return [];
 		this.lastRequest = Date.now();
 
 		const params = new URLSearchParams({ q, format: "jsonv2", addressdetails: "1", limit: String(limit), "accept-language": this.language });
-		if (near) {
-			// Prefer (without restricting to) results around the position: ~20 km box
-			const d = 0.2;
-			params.set("viewbox", `${near.lon - d},${near.lat + d},${near.lon + d},${near.lat - d}`);
+		if (near && radiusKm !== null) {
+			// Only results inside a box around the position
+			const dLat = radiusKm / 111;
+			const dLon = dLat / Math.max(0.1, Math.cos((near.lat * Math.PI) / 180));
+			params.set("viewbox", `${near.lon - dLon},${near.lat + dLat},${near.lon + dLon},${near.lat - dLat}`);
+			params.set("bounded", "1");
 		}
 		const response = await this.fetcher(`${this.baseUrl}/search?${params}`, { signal, headers: { Accept: "application/json" } });
 		if (!response.ok) throw new Error(`search failed: HTTP ${response.status}`);
-		const results = (await response.json()) as NominatimResult[];
-		return results.map((r) => toPlace(r, near));
+		return (await response.json()) as NominatimResult[];
 	}
 }
 
