@@ -118,6 +118,38 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 	clip-rule: evenodd;
 }
 
+/* places found by the search (Enter): tap one to go there */
+.search-pin-icon {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	padding: 0;
+	background: none;
+	border: 0;
+	cursor: pointer;
+}
+.search-pin-icon .search-pin {
+	order: 1;
+	width: 22px;
+	height: 30px;
+	background: var(--blue);
+	clip-path: path("M11 30C11 30 0 18 0 11a11 11 0 0 1 22 0c0 7-11 19-11 19Z M11 7a4 4 0 1 0 0.01 0Z");
+	clip-rule: evenodd;
+	filter: drop-shadow(0 0 1.5px white);
+}
+.search-pin-icon span {
+	max-width: 140px;
+	margin-bottom: 2px;
+	padding: 1px 6px;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font: 600 12px/1.4 var(--font);
+	color: var(--ink);
+	background: rgb(255 255 255 / 0.92);
+	border-radius: 6px;
+	box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+}
 
 /* ------------------------------------------------------------ search */
 

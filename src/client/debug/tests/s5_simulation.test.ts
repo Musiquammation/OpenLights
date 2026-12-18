@@ -227,12 +227,36 @@ describe("destination search", () => {
 		const urls: string[] = [];
 		const geocoder = new Geocoder("http://geo", async (url) => {
 			urls.push(String(url));
-			return new Response(JSON.stringify([...far, close]));
+			return new Response(JSON.stringify(urls.length === 1 ? [...far, close] : [close]));
 		});
-		const places = await geocoder.search("mairie", { lat: 48.7912, lon: 2.4352 });
+		vi.useFakeTimers();
+		const search = geocoder.search("mairie", { lat: 48.7912, lon: 2.4352 });
+		await vi.advanceTimersByTimeAsync(2000);
+		const places = await search;
+		vi.useRealTimers();
 		expect(urls[0]).toContain("limit=40");
-		expect(places).toHaveLength(6);
+		expect(places).toHaveLength(8);
 		expect(places[0].label).toBe("Mairie de Maisons-Alfort");
+	});
+
+	it("narrows a full box, so the nearest of many restaurants are found", async () => {
+		// 40 restaurants in 3 km are any 40 of them: the boxes of 1 km and 330 m hold the closest
+		const at = (lat: number, name: string) => ({ lat: String(lat), lon: "2.4352", name, display_name: `${name}, Ville`, category: "amenity", type: "restaurant" });
+		const wide = Array.from({ length: 40 }, (_, i) => at(48.7912 + 0.012 + i * 0.0002, `Loin ${i}`));
+		const middle = Array.from({ length: 40 }, (_, i) => at(48.7912 + 0.005 + i * 0.0001, `Moyen ${i}`));
+		const near = [at(48.7915, "Tout près"), { ...at(48.7920, ""), name: undefined, display_name: "3, Rue X, Ville" }];
+		const urls: string[] = [];
+		const geocoder = new Geocoder("http://geo", async (url) => {
+			urls.push(String(url));
+			return new Response(JSON.stringify([wide, middle, near][urls.length - 1]));
+		});
+		vi.useFakeTimers();
+		const search = geocoder.search("restaurant", { lat: 48.7912, lon: 2.4352 });
+		await vi.advanceTimersByTimeAsync(3000);
+		const places = await search;
+		vi.useRealTimers();
+		expect(urls).toHaveLength(3);
+		expect(places.map((p) => p.label).slice(0, 3)).toEqual(["Tout près", "Restaurant", "Moyen 0"]);
 	});
 
 	it("ignores short queries and spaces requests by one second", async () => {

@@ -100,6 +100,8 @@ export class Controller {
 	private searchTimer: ReturnType<typeof setTimeout> | null = null;
 	private searchAbort: AbortController | null = null;
 	private places: Place[] = [];
+	/** The camera moved since the last search: Enter searches again, around the new view */
+	private searchStale = false;
 	// Admin light placement
 	private editRoads: Road[] = [];
 	/** the points shared by two of editRoads (their crossings) */
@@ -149,6 +151,7 @@ export class Controller {
 				const dash = document.querySelector(".dash")?.getBoundingClientRect();
 				return dash && dash.height ? Math.max(0, mapElement.getBoundingClientRect().bottom - dash.top) : 0;
 			},
+			onUserMove: () => (this.searchStale = true),
 			onUserRotate: () => this.toast("Map no longer turns with you (tap ◎ to recenter)"),
 			onBearing: (bearing) => {
 				// 0 within half a degree: the compass hides once the map is north up
@@ -891,6 +894,7 @@ export class Controller {
 	/** Called on every keystroke: searches after a short pause. */
 	searchInput(): void {
 		this.ui.search.open = true;
+		this.map.setSearchPins([], () => {});
 		if (this.searchTimer) clearTimeout(this.searchTimer);
 		this.searchTimer = setTimeout(() => void this.runSearch(), 600);
 	}
@@ -905,10 +909,12 @@ export class Controller {
 			return;
 		}
 		const abort = (this.searchAbort = new AbortController());
+		this.searchStale = false;
 		this.ui.search.loading = true;
 		this.ui.search.error = "";
 		try {
-			const near = this.lastFix ?? this.map.getCenter();
+			// around the camera: where the user is looking, not necessarily where they are
+			const near = this.map.getCenter();
 			const places = await this.geocoder.search(query, near, abort.signal);
 			if (abort.signal.aborted) return;
 			this.places = places;
@@ -921,22 +927,38 @@ export class Controller {
 			}));
 			if (places.length === 0) this.ui.search.error = "No result";
 		} catch (error) {
-			if (!abort.signal.aborted) this.ui.search.error = `Search unavailable (${(error as Error).message})`;
+			if (abort.signal.aborted) return;
+			this.places = [];
+			this.ui.search.results = [];
+			this.ui.search.error = `Search unavailable (${(error as Error).message})`;
 		} finally {
 			if (!abort.signal.aborted) this.ui.search.loading = false;
 		}
 	}
 
-	/** Enter key: first result, or search immediately. */
+	/**
+	 * Enter key: searches now if needed (no result yet, or the camera moved since: the new view),
+	 * then shows the places found as pins on the map.
+	 */
 	async searchSubmit(): Promise<void> {
 		if (this.searchTimer) clearTimeout(this.searchTimer);
-		if (this.places.length === 0 || this.ui.search.loading) await this.runSearch();
-		if (this.places.length > 0) this.chooseResult(0);
+		if (this.places.length === 0 || this.ui.search.loading || this.searchStale) await this.runSearch();
+		if (this.ui.nav.active) return;
+		if (this.places.length === 0) {
+			// nothing in the new view: the old pins would mislead (the list says why)
+			this.map.setSearchPins([], () => {});
+			this.ui.search.open = true;
+			return;
+		}
+		this.ui.search.open = false;
+		this.settings.followPosition = false;
+		this.map.setSearchPins(this.places, (i) => this.chooseResult(i));
 	}
 
 	chooseResult(index: number): void {
 		const place = this.places[index];
 		if (!place) return;
+		this.map.setSearchPins([], () => {});
 		this.ui.search.open = false;
 		this.ui.search.query = place.label;
 		void this.navigateTo(place, place.label);
@@ -950,6 +972,7 @@ export class Controller {
 	clearSearch(): void {
 		this.searchAbort?.abort();
 		this.places = [];
+		this.map.setSearchPins([], () => {});
 		this.ui.search = { query: "", open: false, loading: false, error: "", results: [] };
 		if (this.ui.nav.active) this.stopNavigation();
 	}
@@ -1114,6 +1137,7 @@ export class Controller {
 
 	recenter(): void {
 		this.settings.followPosition = true;
+		this.searchStale = true;
 		this.map.showTrip(null);
 		if (this.lastFix) this.map.center(this.lastFix);
 	}

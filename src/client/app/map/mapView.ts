@@ -139,6 +139,8 @@ export interface MapCallbacks {
 	onUserDrag(): void;
 	/** The user turned the map while it was turned to the direction of travel */
 	onUserRotate?(): void;
+	/** The user moved the camera (drag, pinch, wheel, zoom buttons) */
+	onUserMove?(): void;
 	/** The map rotation changed (degrees, clockwise rotation of the map: -heading when heading up) */
 	onBearing?(bearing: number): void;
 	/** Pixels at the top of the map hidden by the interface (search bar, strips) */
@@ -154,6 +156,8 @@ export class MapView {
 	private me: maplibregl.Marker;
 	private meArrow: HTMLElement;
 	private destinationMarker: maplibregl.Marker | null = null;
+	/** Places found by the address search, shown when Enter is pressed */
+	private searchMarkers: maplibregl.Marker[] = [];
 	private lightPopup: maplibregl.Popup | null = null;
 	/** GeoJSON of our layers: kept to be put back when the style (re)loads */
 	private data = new Map<SourceId, GeoJSON.FeatureCollection>(SOURCES.map((id) => [id, collection([])]));
@@ -290,7 +294,9 @@ export class MapView {
 
 		// User gestures (events of the camera moved by code have no originalEvent)
 		this.map.on("movestart", (e) => {
-			if (e.originalEvent) this.userMoving = true;
+			if (!e.originalEvent) return;
+			this.userMoving = true;
+			callbacks.onUserMove?.();
 		});
 		this.map.on("moveend", () => {
 			this.userMoving = false;
@@ -956,6 +962,33 @@ export class MapView {
 		element.className = "destination-icon";
 		element.innerHTML = '<div class="destination-pin"></div>';
 		this.destinationMarker = new maplibregl.Marker({ element, anchor: "bottom" }).setLngLat(lngLat(p)).addTo(this.map);
+	}
+
+	/**
+	 * Shows the places found by the search as pins (none: removes them) and frames them.
+	 * Tapping a pin calls `onPick` with its index.
+	 */
+	setSearchPins(places: Array<LatLon & { label: string }>, onPick: (index: number) => void): void {
+		for (const marker of this.searchMarkers) marker.remove();
+		this.searchMarkers = places.map((place, i) => {
+			const element = document.createElement("button");
+			element.type = "button";
+			element.className = "search-pin-icon";
+			element.title = place.label;
+			element.setAttribute("aria-label", place.label);
+			element.innerHTML = '<div class="search-pin"></div><span></span>';
+			element.querySelector("span")!.textContent = place.label;
+			// the map would see the tap too (onMapClick)
+			element.addEventListener("click", (event) => {
+				event.stopPropagation();
+				onPick(i);
+			});
+			return new maplibregl.Marker({ element, anchor: "bottom" }).setLngLat(lngLat(place)).addTo(this.map);
+		});
+		if (places.length === 0) return;
+		this.stopFollowing();
+		if (places.length === 1) this.showPoint(places[0], 16);
+		else this.fit(places, { top: 200, left: 50, bottom: 230, right: 50 }, 16);
 	}
 
 	private fit(points: LatLon[], padding: maplibregl.PaddingOptions, maxZoom?: number): void {
