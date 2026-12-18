@@ -1,0 +1,1 @@
+import{b as e,l as t,n,o as r,y as i}from"./module.esm-Dt9Np1Pw.js";import{t as a}from"./main-Dsj_SrPe.js";async function o(){if(console.info(`[debug] debug mode, TIME_SPEED =`,i.TIME_SPEED),i.GPS_PROVIDER===`code`){let o=e(i.GPS_DOTS_STARTPOS),s=t(o,90,600);a.set(`gps`,new n(r([o,s,o],30)))}}export{o as debug};

@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
+	<meta name="theme-color" content="#121212">
+	<title>OpenLights</title>
+	<!-- generated from the .env file by scripts/gen-options.mjs -->
+	<script src="./options.js"></script>
+  <script type="module" crossorigin src="./assets/main-Dsj_SrPe.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/module.esm-Dt9Np1Pw.js">
+  <link rel="stylesheet" crossorigin href="./assets/module-BPn3UeUu.css">
+  <link rel="stylesheet" crossorigin href="./assets/main-D8LJ_U_5.css">
+</head>
+<body x-data="openLights" x-cloak :class="'mode-' + ui.mode">
+	<!-- Icons, used with <svg><use href="#i-name"/></svg> -->
+	<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+		<defs>
+			<symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
+			<symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+			<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+			<symbol id="i-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+			<symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></symbol>
+			<symbol id="i-compass" viewBox="0 0 24 24"><path d="M12 3 15.5 12h-7Z" style="fill: var(--red); stroke: var(--red)"/><path d="M12 21 8.5 12h7Z"/></symbol>
+			<symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/></symbol>
+			<symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-6.5-6.2-6.5-11a6.5 6.5 0 0 1 13 0c0 4.8-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/></symbol>
+			<symbol id="i-map" viewBox="0 0 24 24"><path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2Z"/><path d="M9 4v14M15 6v14"/></symbol>
+			<symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></symbol>
+			<symbol id="i-history" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3 4v4h4M12 7.5V12l3 2"/></symbol>
+			<symbol id="i-car" viewBox="0 0 24 24"><path d="M5 16V11l2-5h10l2 5v5Z"/><path d="M5 11h14"/><circle cx="8" cy="16.5" r="1.8"/><circle cx="16" cy="16.5" r="1.8"/></symbol>
+			<symbol id="i-bike" viewBox="0 0 24 24"><circle cx="6" cy="16" r="3.5"/><circle cx="18" cy="16" r="3.5"/><path d="m6 16 4-7h6l2 7M10 9l3 7h-1M14.5 6H17l-1 3"/></symbol>
+			<symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><path d="M8.2 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.8"/></symbol>
+			<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
+			<symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+			<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+		</defs>
+	</svg>
+
+	<div id="map" x-ignore></div>
+	<div id="fatal" hidden></div>
+
+	<!-- ============================================================ search -->
+	<header class="top">
+		<!-- navigation: next maneuver, lanes, then what is left of the trip -->
+		<template x-if="ui.nav.active">
+			<div class="guide">
+				<div class="guide-main" x-show="ui.nav.guide">
+					<div class="turn">
+						<svg class="maneuver" viewBox="0 0 48 48" x-show="ui.nav.guide && !ui.nav.guide.arrive"><path :d="ui.nav.guide ? ui.nav.guide.icon : ''"/></svg>
+						<svg class="ico pin" x-show="ui.nav.guide && ui.nav.guide.arrive"><use href="#i-pin"/></svg>
+						<span class="in" x-text="ui.nav.guide ? ui.nav.guide.distance : ''"></span>
+					</div>
+					<div class="what">
+						<b x-text="ui.nav.guide ? ui.nav.guide.instruction : ''"></b>
+						<span x-show="ui.nav.guide && ui.nav.guide.street" x-text="ui.nav.guide ? ui.nav.guide.street : ''"></span>
+					</div>
+				</div>
+				<div class="guide-main" x-show="!ui.nav.guide">
+					<div class="what"><b x-text="ui.nav.computing ? 'Computing the route…' : 'Follow the route'"></b></div>
+				</div>
+				<template x-if="ui.nav.guide && ui.nav.guide.lanes.length">
+					<div class="lanes">
+						<div class="lane-row">
+							<template x-for="(l, i) in ui.nav.guide.lanes" :key="i">
+								<svg class="lane" :class="{ valid: l.valid }" viewBox="0 0 48 48"><path :d="l.d"/></svg>
+							</template>
+						</div>
+						<span x-show="ui.nav.guide.laneHint" x-text="ui.nav.guide.laneHint"></span>
+					</div>
+				</template>
+				<template x-if="ui.nav.guide && ui.nav.guide.then">
+					<div class="then">
+						<span>Then</span>
+						<svg class="maneuver" viewBox="0 0 48 48" x-show="!ui.nav.guide.then.arrive"><path :d="ui.nav.guide.then.icon"/></svg>
+						<svg class="ico" x-show="ui.nav.guide.then.arrive"><use href="#i-pin"/></svg>
+						<span x-text="ui.nav.guide.then.instruction"></span>
+					</div>
+				</template>
+				<div class="trip-left">
+					<button class="plain mode" @click="a.setTravelMode(ui.settings.travelMode === 'car' ? 'bike' : 'car')"
+						:aria-label="ui.settings.travelMode === 'car' ? 'By car: switch to bike' : 'By bike: switch to car'"
+						:title="ui.settings.travelMode === 'car' ? 'By car (tap for bike)' : 'By bike (tap for car)'">
+						<svg class="ico"><use :href="ui.settings.travelMode === 'car' ? '#i-car' : '#i-bike'"/></svg>
+					</button>
+					<div class="figures" :title="ui.nav.destinationLabel">
+						<b x-text="ui.nav.remaining ? ui.nav.remaining.time : '–'"></b>
+						<span x-text="ui.nav.remaining ? ui.nav.remaining.distance : ''"></span>
+						<span class="arrival" x-show="ui.nav.remaining" title="Arrival time" x-text="ui.nav.remaining ? ui.nav.remaining.arrival : ''"></span>
+					</div>
+					<button class="plain end" @click="a.stopNavigation()">End</button>
+					<button class="plain" @click="a.open(ui.panel === 'menu' ? null : 'menu')" aria-label="menu"><svg class="ico"><use href="#i-menu"/></svg></button>
+				</div>
+			</div>
+		</template>
+
+		<!-- The results ignore clicks in the bar: the press focuses the input and shows them, the release must not hide them -->
+		<div class="search" x-show="!ui.nav.active" :class="{ focused: ui.search.open }">
+			<svg class="ico"><use href="#i-search"/></svg>
+			<input type="search" placeholder="Where to?" autocomplete="off" enterkeyhint="go"
+				x-model="ui.search.query"
+				@input="a.searchInput()"
+				@focus="ui.search.open = true"
+				@keydown.enter.prevent="a.searchSubmit(); $el.blur()"
+				@keydown.escape="ui.search.open = false; $el.blur()">
+			<button class="plain" x-show="ui.search.query || ui.nav.active" @click="a.clearSearch()" aria-label="clear"><svg class="ico"><use href="#i-close"/></svg></button>
+			<span class="sep"></span>
+			<button class="plain" @click="a.open(ui.panel === 'menu' ? null : 'menu')" aria-label="menu"><svg class="ico"><use href="#i-menu"/></svg></button>
+		</div>
+
+		<div class="results" x-show="ui.search.open && !ui.nav.active" @click.outside="if (!$event.target.closest('.search')) ui.search.open = false">
+			<div class="modes" role="radiogroup" aria-label="Travel mode">
+				<button role="radio" :aria-checked="ui.settings.travelMode === 'car'" :class="{ on: ui.settings.travelMode === 'car' }" @click="a.setTravelMode('car')"><svg class="ico"><use href="#i-car"/></svg>Car</button>
+				<button role="radio" :aria-checked="ui.settings.travelMode === 'bike'" :class="{ on: ui.settings.travelMode === 'bike' }" @click="a.setTravelMode('bike')"><svg class="ico"><use href="#i-bike"/></svg>Bike</button>
+			</div>
+			<button class="result pick" @click="a.chooseOnMap()">
+				<svg class="ico"><use href="#i-map"/></svg>
+				<span><b>Choose on the map</b></span>
+			</button>
+			<template x-for="(r, i) in ui.search.results" :key="i">
+				<button class="result" @click="a.chooseResult(i)">
+					<svg class="ico"><use href="#i-pin"/></svg>
+					<span><b x-text="r.label"></b><small x-text="r.detail"></small></span>
+					<em x-text="r.distance"></em>
+				</button>
+			</template>
+			<div class="result-note" x-show="ui.search.loading">Searching…</div>
+			<div class="result-note" x-show="!ui.search.loading && ui.search.error" x-text="ui.search.error"></div>
+		</div>
+
+		<div class="strip" x-show="ui.nav.picking">
+			<span>Tap the map to set the destination</span>
+			<button class="plain" @click="a.cancelPicking()">Cancel</button>
+		</div>
+		<div class="strip admin" x-show="ui.edit.active">
+			<span x-text="ui.edit.step === 'loading' ? 'Downloading the roads (once)…'
+				: ui.edit.step === 'road' ? 'Tap the road of the light'
+				: ui.edit.step === 'saving' ? 'Saving…'
+				: 'Drag the light along ' + (ui.edit.roadName || 'the road')
+					+ (ui.edit.toCrossingM === null ? '' : ui.edit.toCrossingM === 0 ? ' · on the crossing' : ' · ' + ui.edit.toCrossingM + ' m to the crossing')"></span>
+			<button class="plain" x-show="ui.edit.step === 'drag'" @click="a.nudgeEdit(-1)" title="1 m back, against the traffic">−1 m</button>
+			<button class="plain" x-show="ui.edit.step === 'drag'" @click="a.nudgeEdit(1)" title="1 m ahead, towards the crossing">+1 m</button>
+			<button class="plain" x-show="ui.edit.step === 'drag' && ui.edit.canFlip" @click="a.flipEdit()" title="Face the traffic of the other direction">Flip</button>
+			<button class="plain strong" x-show="ui.edit.step === 'drag'" @click="a.saveEdit()" x-text="ui.edit.lightId === null ? 'Create' : 'Move here'"></button>
+			<button class="plain" x-show="ui.edit.step !== 'saving'" @click="a.cancelEdit()">Cancel</button>
+		</div>
+		<div class="strip link" x-show="ui.link.active">
+			<span x-text="ui.link.firstId === null ? 'Tap the first light' : 'Tap the light in sync with ' + ui.link.firstId"></span>
+			<button class="plain" @click="a.cancelLink()">Cancel</button>
+		</div>
+	</header>
+
+	<!-- ============================================================ map buttons -->
+	<div class="side">
+		<button class="square compass" :class="{ hidden: ui.mapBearing === 0 }" :aria-hidden="ui.mapBearing === 0" @click="a.northUp()" title="Put the north up"><svg class="ico" :style="'transform: rotate(' + ui.mapBearing + 'deg)'"><use href="#i-compass"/></svg></button>
+		<button class="square" @click="a.recenter()" :class="{ on: ui.settings.followPosition }" title="Follow my position"><svg class="ico"><use href="#i-locate"/></svg></button>
+		<button class="square rec" @click="a.toggleRecording()" :class="{ on: ui.recording }" title="Record the trip"><svg class="ico"><use href="#i-rec"/></svg></button>
+		<button class="square admin" x-show="ui.admin.verified && !ui.edit.active" @click="a.createLight()" title="Create a light (admin)"><svg class="ico"><use href="#i-plus"/></svg></button>
+	</div>
+
+	<div class="debug" x-show="ui.debug">
+		<span x-text="ui.gpsProviderName + ' · x' + ui.timeSpeed + ' · ' + ui.clockText"></span>
+		<button class="plain" x-show="ui.gpsProviderName === 'dots'" @click="a.openDots()" :class="{ alert: ui.dotsBlocked }">simulator</button>
+	</div>
+
+	<!-- ============================================================ dashboard -->
+	<section class="dash" :class="{ overspeed: ui.overspeedKmh > 0 }">
+		<div class="dash-head">
+			<div class="tabs">
+				<button :class="{ on: ui.mode === 'circulation' }" @click="a.setMode('circulation')">Drive</button>
+				<button :class="{ on: ui.mode === 'training' }" @click="a.setMode('training')">Training</button>
+			</div>
+			<div class="state">
+				<span x-show="ui.recording" class="rec-dot" x-text="'REC ' + ui.recordDistanceKm + ' km'"></span>
+				<span x-show="ui.pending > 0" x-text="ui.pending + ' queued'"></span>
+				<span :class="ui.online ? 'ok' : 'ko'" x-text="ui.online ? 'online' : 'offline'"></span>
+				<span :class="{ ko: ui.gpsStatus === 'denied' || ui.gpsStatus === 'error' }" :title="ui.gpsMessage"
+					x-text="ui.gpsStatus === 'ok' ? 'GPS ±' + ui.accuracy + ' m' : 'GPS ' + ui.gpsStatus"></span>
+			</div>
+		</div>
+
+		<div class="dash-main">
+			<div class="speed" :class="{ over: ui.overspeedKmh > 0 }">
+				<span class="speed-value">
+					<span class="num" x-text="ui.speedKmh"></span>
+					<!-- speed limit of the road: a new sign lands from big, the replaced one falls away -->
+					<template x-for="sign in ui.limitSigns" :key="sign.key">
+						<span class="limit" :class="{ leaving: sign.leaving, over: !sign.leaving && ui.overspeedKmh > 0 }" :title="'Speed limit ' + sign.kmh + ' km/h'">
+							<span class="face" x-text="sign.kmh"></span>
+						</span>
+					</template>
+				</span>
+				<span class="unit" x-show="ui.overspeedKmh === 0">km/h</span>
+				<span class="unit too-fast" x-show="ui.overspeedKmh > 0" x-text="'+' + ui.overspeedKmh + ' km/h'"></span>
+			</div>
+
+			<div class="signal" :class="ui.target ? ui.target.color : 'none'" aria-hidden="true">
+				<i class="lamp r"></i><i class="lamp o"></i><i class="lamp g"></i>
+			</div>
+
+			<div class="light-info">
+				<template x-if="ui.target">
+					<div>
+						<div class="count">
+							<span class="num" x-text="ui.target.remainingS !== null ? ui.target.remainingS : '–'"></span><span class="unit" x-show="ui.target.remainingS !== null">s</span>
+							<span class="then" x-show="ui.target.remainingS !== null" x-text="'then ' + ui.target.nextColor"></span>
+						</div>
+						<div class="meta">
+							<span x-text="ui.target.distance + ' m'"></span>
+							<span x-text="'light ' + ui.target.id"></span>
+							<span x-show="ui.target.approach !== '?'" x-text="'from ' + ui.target.approach"></span>
+							<span x-show="ui.target.road" x-text="ui.target.road"></span>
+							<span class="tag" x-show="ui.target.manual">selected</span>
+						</div>
+					</div>
+				</template>
+				<template x-if="!ui.target">
+					<div class="meta empty">No traffic light ahead</div>
+				</template>
+			</div>
+		</div>
+
+		<!-- drive: advised speed -->
+		<template x-if="ui.mode === 'circulation' && ui.target">
+			<div class="advice">
+				<template x-if="ui.target.ranges.length">
+					<div class="band" :class="{ ok: ui.target.speedOk, ko: ui.target.speedOk === false }">
+						<span class="label">Green at</span>
+						<span class="range" x-text="ui.target.ranges[0]"></span>
+						<span class="alt" x-show="ui.target.ranges[1]" x-text="'or ' + ui.target.ranges[1]"></span>
+					</div>
+				</template>
+				<p class="hint" x-show="ui.target.hint" x-text="ui.target.hint"></p>
+				<p class="sync" x-show="ui.target.lastSync" x-text="'Last sync ' + ui.target.lastSync"></p>
+			</div>
+		</template>
+
+		<!-- training: reports -->
+		<template x-if="ui.mode === 'training'">
+			<div class="training">
+				<p class="caption">The light just turned</p>
+				<div class="reports">
+					<button class="red" @click="a.report(a.EventType.SR)">Red</button>
+					<button class="orange" @click="a.report(a.EventType.SO)">Orange</button>
+					<button class="green" @click="a.report(a.EventType.SG)">Green</button>
+				</div>
+				<div class="tools">
+					<button class="plain" @click="a.startLink(ui.target ? ui.target.id : null)">Link lights</button>
+					<button class="plain" @click="ui.target ? a.openPhases(ui.target.id) : null" :disabled="!ui.target">Phases</button>
+					<button class="plain" @click="ui.target ? a.reportOutage(ui.target.id, 0) : null" :disabled="!ui.target">Outage</button>
+					<button class="plain" x-show="ui.manualTargetId !== null" @click="a.selectTarget(null)">Auto target</button>
+				</div>
+				<p class="sync" x-text="ui.target && ui.target.lastSync ? 'Last sync ' + ui.target.lastSync : 'Tap a light on the map to select it.'"></p>
+			</div>
+		</template>
+	</section>
+
+	<!-- ============================================================ sheets -->
+	<div class="scrim" x-show="ui.panel" @click="a.open(null)" x-transition.opacity.duration.150ms></div>
+
+	<aside class="sheet" x-show="ui.panel === 'menu'" x-transition:enter.duration.180ms x-transition:leave.duration.120ms>
+		<header><h2>OpenLights</h2><button class="plain" @click="a.open(null)"><svg class="ico"><use href="#i-close"/></svg></button></header>
+		<nav class="list">
+			<button @click="a.open('settings')"><svg class="ico"><use href="#i-gear"/></svg><span>Settings</span><svg class="ico chev"><use href="#i-chevron"/></svg></button>
+			<button @click="a.open('history')"><svg class="ico"><use href="#i-history"/></svg><span>My synchronizations</span><svg class="ico chev"><use href="#i-chevron"/></svg></button>
+			<button @click="a.open('trips')"><svg class="ico"><use href="#i-route"/></svg><span>Recorded trips</span><svg class="ico chev"><use href="#i-chevron"/></svg></button>
+			<button @click="a.open('about')"><svg class="ico"><use href="#i-info"/></svg><span>About</span><svg class="ico chev"><use href="#i-chevron"/></svg></button>
+		</nav>
+		<p class="foot" x-text="ui.lightsLoaded + ' lights known on this device'"></p>
+	</aside>
+
+	<aside class="sheet" x-show="ui.panel === 'settings'" x-transition:enter.duration.180ms x-transition:leave.duration.120ms>
+		<header><button class="plain" @click="a.open('menu')"><svg class="ico"><use href="#i-back"/></svg></button><h2>Settings</h2></header>
+		<form @change="a.saveSettings()" @submit.prevent>
+			<h3>Lights requested from the server</h3>
+			<div class="field"><label>Around an intersection</label><span><input type="number" min="20" step="10" x-model.number="ui.settings.intersectionRadius"> m</span></div>
+			<div class="field"><label>Along my route</label><span><input type="number" min="100" step="100" x-model.number="ui.settings.routeLookahead"> m</span></div>
+			<div class="field"><label>Straight ahead</label><span><input type="number" min="100" step="100" x-model.number="ui.settings.axisLookahead"> m</span></div>
+			<label class="toggle"><input type="checkbox" x-model="ui.settings.cacheServerData"><span>Keep light data on this device<small>Predictions keep working offline</small></span></label>
+
+			<h3>Driving</h3>
+			<div class="field"><label>Lowest advised speed</label><span><input type="number" min="1" x-model.number="ui.settings.minSpeedKmh"> km/h</span></div>
+			<div class="field"><label>Highest advised speed</label><span><input type="number" min="5" x-model.number="ui.settings.maxSpeedKmh"> km/h</span></div>
+			<label class="toggle"><input type="checkbox" x-model="ui.settings.autoGreenOnPass"><span>Passing a light means it was green<small>Turn off if you may run red lights</small></span></label>
+			<label class="toggle"><input type="checkbox" x-model="ui.settings.followPosition"><span>Map follows my position</span></label>
+			<label class="toggle"><input type="checkbox" x-model="ui.settings.headingUp"><span>Map turns to my direction<small>Two fingers turn it by hand, the compass puts the north back up</small></span></label>
+			<label class="toggle"><input type="checkbox" x-model="ui.settings.speedZoom"><span>Zoom out when driving fast</span></label>
+			<div class="field"><label>Show the next light<small>The map sits between you and the light, zoomed to fit both</small></label><span><select x-model="ui.settings.frameNextLight">
+				<option value="never">Never</option>
+				<option value="route">On a route</option>
+				<option value="always">Always</option>
+			</select></span></div>
+
+			<h3>Itineraries</h3>
+			<div class="field"><label>Travel by</label><span><select x-model="ui.settings.travelMode">
+				<option value="car">Car</option>
+				<option value="bike">Bike</option>
+			</select></span></div>
+			<label class="toggle"><input type="checkbox" x-model="ui.settings.bikeContraflow"><span>By bike, ride against one-way streets<small>Allowed to cyclists on most one-way streets. Bike routes may then use footpaths too</small></span></label>
+
+			<h3>Offline map</h3>
+			<div class="field"><label>Radius</label><span><input type="number" min="0.2" step="0.1" x-model.number="ui.settings.tileRadiusKm"> km</span></div>
+			<div class="field"><label>Zoom levels</label><span><input type="number" min="3" max="14" x-model.number="ui.settings.tileMinZoom"> to <input type="number" min="3" max="14" x-model.number="ui.settings.tileMaxZoom"></span></div>
+			<p class="note" x-text="ui.tiles.count + ' tiles stored'"></p>
+			<progress x-show="ui.tiles.downloading" :max="ui.tiles.total" :value="ui.tiles.done"></progress>
+			<div class="row-buttons">
+				<button type="button" class="btn" x-show="!ui.tiles.downloading" @click="a.downloadMap()">Download around me</button>
+				<button type="button" class="btn" x-show="ui.tiles.downloading" @click="a.cancelDownload()" x-text="'Cancel ' + ui.tiles.done + '/' + ui.tiles.total"></button>
+				<button type="button" class="btn danger" @click="a.clearMap()">Delete map</button>
+			</div>
+
+			<h3>Storage</h3>
+			<p class="note" x-text="ui.storage"></p>
+			<div class="row-buttons"><button type="button" class="btn danger" @click="a.clearCache()">Delete light data on this device</button></div>
+			<p class="note">Lights and their events are reloaded from the server. Your downloaded map and trips are kept.</p>
+			<div class="row-buttons"><button type="button" class="btn danger" @click="a.deleteAllData()">Delete all data on this device</button></div>
+			<p class="note">Erases everything this app stored here: settings, trips, history, map, light data and reports not yet sent. The app restarts.</p>
+
+			<h3>Admin</h3>
+			<div class="field"><label>Admin key</label><input type="password" autocomplete="off" x-model="ui.admin.key" @change.stop @keydown.enter.prevent="a.verifyAdmin()" :disabled="ui.admin.verified"></div>
+			<p class="note admin-note" x-show="ui.admin.verified">Admin mode on: create lights with the purple + button, move them from their sheet.</p>
+			<p class="note error" x-show="!ui.admin.verified && ui.admin.message" x-text="ui.admin.message"></p>
+			<div class="row-buttons">
+				<button type="button" class="btn admin" x-show="!ui.admin.verified" :disabled="!ui.admin.key || ui.admin.checking" @click="a.verifyAdmin()" x-text="ui.admin.checking ? 'Checking…' : 'Verify'"></button>
+				<button type="button" class="btn" x-show="ui.admin.verified" @click="a.forgetAdmin()">Forget the key</button>
+			</div>
+			<template x-if="ui.admin.verified && ui.admin.reviews">
+				<div class="reviews">
+					<h4>Lights to check <button type="button" class="plain" @click="a.loadReviews()">Refresh</button></h4>
+					<p class="note" x-show="ui.admin.reviews.error" x-text="'Not loaded: ' + ui.admin.reviews.error"></p>
+					<p class="note" x-show="!ui.admin.reviews.error && ui.admin.reviews.lights.length === 0">None: no road under a light changed in OpenStreetMap.</p>
+					<template x-for="r in ui.admin.reviews.lights" :key="r.lightId">
+						<div class="trip">
+							<span class="grow" x-text="'#' + r.lightId + ': ' + r.reason"></span>
+							<button type="button" class="btn admin" @click="a.showReview(r.lightId, r.position.lat, r.position.lon)">Show</button>
+							<button type="button" class="btn" @click="a.reviewChecked(r.lightId)" title="The light is right: take it out of the list">Checked</button>
+						</div>
+					</template>
+					<p class="note" x-text="ui.admin.reviews.roadCells + ' road cells (' + ui.admin.reviews.roads + ' roads) on the server, downloaded again every week.'"></p>
+					<template x-for="(c, i) in ui.admin.reviews.changes" :key="i">
+						<p class="note change" x-text="c.text"></p>
+					</template>
+				</div>
+			</template>
+		</form>
+	</aside>
+
+	<aside class="sheet" x-show="ui.panel === 'history'" x-transition:enter.duration.180ms x-transition:leave.duration.120ms>
+		<header><button class="plain" @click="a.open('menu')"><svg class="ico"><use href="#i-back"/></svg></button><h2>My synchronizations</h2></header>
+		<p class="note" x-show="ui.serverHistory && !ui.serverHistory.loading && !ui.serverHistory.error" x-text="ui.serverHistory ? ui.serverHistory.total + ' events on the server for this device' : ''"></p>
+		<p class="note" x-show="ui.serverHistory && ui.serverHistory.error" x-text="ui.serverHistory ? 'Server unreachable: ' + ui.serverHistory.error : ''"></p>
+		<p class="empty-state" x-show="ui.history.length === 0">Nothing yet. Report lights in Training mode.</p>
+		<table x-show="ui.history.length">
+			<thead><tr><th>Date</th><th>Event</th><th>Light</th><th></th></tr></thead>
+			<tbody>
+				<template x-for="(h, i) in ui.history" :key="i">
+					<tr><td x-text="h.date"></td><td><span class="ev" :class="h.type" x-text="h.type"></span></td><td x-text="h.lightId"></td><td class="sent" x-text="h.synced ? 'sent' : 'queued'"></td></tr>
+				</template>
+			</tbody>
+		</table>
+	</aside>
+
+	<aside class="sheet" x-show="ui.panel === 'trips'" x-transition:enter.duration.180ms x-transition:leave.duration.120ms>
+		<header><button class="plain" @click="a.open('menu')"><svg class="ico"><use href="#i-back"/></svg></button><h2>Recorded trips</h2></header>
+		<p class="empty-state" x-show="ui.trips.length === 0">No trip yet. Use the record button on the map.</p>
+		<template x-for="trip in ui.trips" :key="trip.id">
+			<div class="trip">
+				<div>
+					<b x-text="trip.date"></b>
+					<small x-text="trip.distanceKm + ' km · ' + trip.duration + ' · avg ' + trip.avgKmh + ' · max ' + trip.maxKmh + ' km/h'"></small>
+				</div>
+				<button class="btn" @click="a.showTrip(trip.id)">Show</button>
+				<button class="btn danger" @click="a.deleteTrip(trip.id)">Delete</button>
+			</div>
+		</template>
+	</aside>
+
+	<aside class="sheet" x-show="ui.panel === 'light'" x-transition:enter.duration.180ms x-transition:leave.duration.120ms>
+		<template x-if="ui.detail">
+			<div>
+				<header><h2><i class="swatch" :class="ui.detail.color"></i>Light <span x-text="ui.detail.id"></span></h2><button class="plain" @click="a.open(null)"><svg class="ico"><use href="#i-close"/></svg></button></header>
+				<dl>
+					<dt>Road</dt><dd><span x-text="ui.detail.road"></span><small class="note" x-show="ui.detail.roadDetails" x-text="' · ' + ui.detail.roadDetails"></small> <a x-show="ui.detail.osmWayId > 0" :href="'https://www.openstreetmap.org/way/' + ui.detail.osmWayId" target="_blank">OSM</a></dd>
+					<dt>Approach</dt><dd x-text="ui.detail.approach"></dd>
+					<dt>Intersection</dt><dd x-text="ui.detail.intersectionId"></dd>
+					<dt>Rhythm</dt><dd x-text="ui.detail.schedule"></dd>
+					<dt>Confidence</dt><dd x-text="ui.detail.confidence"></dd>
+					<dt>Last sync</dt><dd x-text="ui.detail.lastSync || 'never'"></dd>
+					<dt>Events</dt><dd x-text="ui.detail.totalEvents"></dd>
+					<dt>In sync with</dt><dd x-text="ui.detail.partners.length ? ui.detail.partners.join(', ') : 'none'"></dd>
+					<dt>Outages</dt><dd x-text="ui.detail.outages.length ? ui.detail.outages.join(', ') : 'none'"></dd>
+					<dt>OSM node</dt><dd><a x-show="ui.detail.osmNodeId > 0" :href="'https://www.openstreetmap.org/node/' + ui.detail.osmNodeId" target="_blank" x-text="ui.detail.osmNodeId"></a><span x-show="ui.detail.osmNodeId <= 0">none (placed by an admin)</span></dd>
+				</dl>
+				<div class="row-buttons">
+					<button class="btn primary" x-show="ui.mode === 'training'" @click="a.selectTarget(ui.detail.id)">Select as target</button>
+					<button class="btn" @click="a.startLink(ui.detail.id)">Link with…</button>
+					<button class="btn" @click="a.openPhases(ui.detail.id)">Intersection phases</button>
+					<button class="btn admin" x-show="ui.admin.verified" @click="a.moveLight(ui.detail.id)">Move</button>
+					<button class="btn admin" x-show="ui.admin.verified" @click="a.deleteLight(ui.detail.id)">Delete</button>
+				</div>
+				<h3>Report an outage</h3>
+				<div class="row-buttons">
+					<button class="btn danger" @click="a.reportOutage(ui.detail.id, 0)">Off</button>
+					<button class="btn danger" @click="a.reportOutage(ui.detail.id, 1)">Blinking</button>
+					<button class="btn danger" @click="a.reportOutage(ui.detail.id, 2)">Stuck</button>
+				</div>
+				<h3>Recent events</h3>
+				<table x-show="ui.detail.recent.length">
+					<tbody>
+						<template x-for="(e, i) in ui.detail.recent" :key="i">
+							<tr><td x-text="e.date"></td><td><span class="ev" :class="e.type" x-text="e.type"></span></td><td class="muted" x-text="e.user"></td></tr>
+						</template>
+					</tbody>
+				</table>
+			</div>
+		</template>
+	</aside>
+
+	<aside class="sheet" x-show="ui.panel === 'phases'" x-transition:enter.duration.180ms x-transition:leave.duration.120ms>
+		<template x-if="ui.phaseEditor">
+			<div>
+				<header><h2>Intersection <span x-text="ui.phaseEditor.intersectionId"></span></h2><button class="plain" @click="a.open(null)"><svg class="ico"><use href="#i-close"/></svg></button></header>
+				<p class="note">Lights that are green together share a phase. Phases follow the order of the cycle.</p>
+				<template x-for="light in ui.phaseEditor.lights" :key="light.id">
+					<div class="field">
+						<label x-text="light.label"></label>
+						<select x-model.number="light.phase">
+							<template x-for="p in ui.phaseEditor.phaseCount" :key="p">
+								<option :value="p" x-text="'Phase ' + p" :selected="p === light.phase"></option>
+							</template>
+						</select>
+					</div>
+				</template>
+				<div class="row-buttons">
+					<button class="btn" @click="a.addPhase()">Add a phase</button>
+					<button class="btn primary" @click="a.savePhases()">Save</button>
+				</div>
+			</div>
+		</template>
+	</aside>
+
+	<aside class="sheet" x-show="ui.panel === 'about'" x-transition:enter.duration.180ms x-transition:leave.duration.120ms>
+		<header><button class="plain" @click="a.open('menu')"><svg class="ico"><use href="#i-back"/></svg></button><h2>About</h2></header>
+		<p>OpenLights predicts traffic lights from the switches reported by drivers.</p>
+		<h3>Device id</h3>
+		<code class="userid" x-text="ui.userId" @click="a.copyUserId()" title="Copy"></code>
+		<p class="note">Anonymous, 256 random bits. Map data © OpenStreetMap contributors, routing by OSRM and FOSSGIS, search by Nominatim.</p>
+	</aside>
+
+	<!-- ============================================================ toasts -->
+	<div class="toasts">
+		<template x-for="t in ui.toasts" :key="t.id">
+			<div class="toast" :class="t.kind" x-text="t.text"></div>
+		</template>
+	</div>
+</body>
+</html>

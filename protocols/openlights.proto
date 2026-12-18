@@ -1,0 +1,292 @@
+// OpenLights client <-> server protocol.
+//
+// Transport: HTTP POST, body = serialized request message,
+// Content-Type: application/x-protobuf. Every endpoint is listed next to its
+// request/response pair. Dates are UNIX epoch milliseconds stored as double
+// (exact up to 2^53, avoids 64-bit integer handling in JavaScript).
+
+syntax = "proto3";
+
+package openlights;
+
+// ---------------------------------------------------------------- basics
+
+message LatLon {
+	double lat = 1;
+	double lon = 2;
+}
+
+enum LightEventType {
+	SR = 0; // switched to red
+	SG = 1; // switched to green
+	AR = 2; // at red: seen red (never sent, kept for completeness)
+	AG = 3; // at green: seen green (sent automatically when passing a light)
+	SO = 4; // switched to orange (extension: lets the user mark the amber phase)
+}
+
+message LightEvent {
+	uint32 light_id = 1;
+	// When the event happened, on the client's clock (the date of the tap or of the
+	// GPS fix), never the reception date: the sending delay would blur the rhythm.
+	double date_ms = 2;
+	LightEventType type = 3;
+	string user_id = 4; // 64 hex chars (256 bits)
+}
+
+// A traffic light seen from one approach direction.
+// The same OSM signal node yields one Light per approach.
+message Light {
+	uint32 id = 1;
+	int64 osm_node_id = 2;
+	LatLon position = 3;
+	// Bearing (degrees, 0 = north, clockwise) of the traffic this light faces.
+	// Negative when unknown.
+	double approach_bearing = 4;
+	uint32 intersection_id = 5;
+	repeated LightEvent events = 6; // most recent events, sorted by date
+	uint32 total_events = 7; // number of events the server has for this light
+	repeated Outage outages = 8; // open outage reports
+	LightRhythm rhythm = 9; // statistical estimate, absent when there are too few events
+	// The road the facing traffic comes along: from the light, upstream, a few hundred
+	// meters. Empty when unknown (light without way, or imported before this field).
+	repeated LatLon approach_path = 10;
+	// The road (OpenStreetMap way) the light stands on: the way of its approach.
+	// Absent when unknown (light without way, or imported before this field).
+	LightRoad road = 11;
+}
+
+// The OpenStreetMap way a light stands on, as a client shows it
+message LightRoad {
+	int64 osm_way_id = 1;
+	string name = 2; // "" when the way has none
+	string ref = 3; // road number ("D 6"), "" when none
+	string highway = 4; // OSM class: primary, secondary, residential...
+	uint32 maxspeed_kmh = 5; // speed limit, 0 when unknown
+	bool oneway = 6;
+	uint32 lanes = 7; // 0 when unknown
+}
+
+// One light plan running from `start_hour` until the next timeslot's start hour
+// (local hours of LightRhythm.time_zone). A plan may run at several times of the
+// day: each run is its own Timeslot, with the same values.
+message Timeslot {
+	uint32 start_hour = 1;
+	bool estimated = 2; // false: not enough data for this plan
+	// Local hour the anchor counts from (the plan's start, every day)
+	uint32 anchor_origin_hour = 3;
+	double cycle_ms = 4;
+	// Duration of everything that is not green (orange included), and its standard error
+	double red_ms = 5;
+	double red_std_ms = 6;
+	// A red starts at anchor_origin_hour + anchor_ms + n * cycle_ms (local time), +- anchor_std_ms
+	double anchor_ms = 7;
+	double anchor_std_ms = 8;
+	uint32 anchors = 9; // number of observations the estimate stands on
+}
+
+// Rhythm of a light estimated by the server from its whole event history
+// (method: skills/light-rhythm).
+message LightRhythm {
+	repeated Timeslot timeslots = 1; // sorted by start_hour
+	string time_zone = 2; // IANA name, e.g. Europe/Paris
+	double orange_ms = 3; // first part of the red; 0 when unknown
+	// The light's most recent desynchronization happened between these dates (0: none)
+	double desync_start_ms = 4;
+	double desync_end_ms = 5;
+	double computed_ms = 6;
+	uint32 event_count = 7; // number of events the estimate was computed from
+}
+
+message Intersection {
+	uint32 id = 1;
+	LatLon center = 2;
+	repeated PhaseOrder phases = 3; // most recent order declared by a user
+}
+
+// Lights that are exactly synchronized (same cycle, same switch dates).
+message SyncGroup {
+	uint32 id = 1;
+	repeated uint32 light_ids = 2;
+	string user_id = 3;
+	double date_ms = 4;
+}
+
+// One phase of an intersection: lights that are green together.
+message Phase {
+	repeated uint32 light_ids = 1;
+}
+
+// Ordered sequence of phases of an intersection (e.g. east-west, then north, then south).
+message PhaseOrder {
+	uint32 intersection_id = 1;
+	repeated Phase phases = 2;
+	string user_id = 3;
+	double date_ms = 4;
+}
+
+enum OutageKind {
+	OFF = 0;      // light is dark
+	BLINKING = 1; // blinking orange
+	STUCK = 2;    // stuck on one color
+	OTHER = 3;
+}
+
+message Outage {
+	uint32 light_id = 1;
+	OutageKind kind = 2;
+	string user_id = 3;
+	double date_ms = 4;
+	bool resolved = 5;
+}
+
+// ---------------------------------------------------------------- queries
+
+message Circle {
+	LatLon center = 1;
+	double radius_m = 2;
+}
+
+// Polyline with a lateral tolerance: used for "along my route" and
+// "straight ahead on my axis" queries.
+message Corridor {
+	repeated LatLon points = 1;
+	double width_m = 2;
+}
+
+// Rectangle: the part of the map on screen (the server caps its size).
+message Box {
+	LatLon south_west = 1;
+	LatLon north_east = 2;
+}
+
+// POST /api/lights/query
+message LightsQuery {
+	oneof area {
+		Circle circle = 1;
+		Corridor corridor = 2;
+		Box box = 4;
+	}
+	uint32 max_events_per_light = 3; // 0 = server default
+}
+
+message LightsResponse {
+	repeated Light lights = 1;
+	repeated Intersection intersections = 2;
+	repeated SyncGroup groups = 3;
+	double server_time_ms = 4;
+}
+
+// POST /api/events
+message EventBatch {
+	repeated LightEvent events = 1;
+}
+
+message Ack {
+	bool ok = 1;
+	uint32 accepted = 2;
+	string message = 3;
+	uint32 id = 4; // id of the created object, when relevant
+}
+
+// POST /api/users/events : the synchronizations done by one user
+message UserEventsRequest {
+	string user_id = 1;
+	uint32 limit = 2;
+}
+
+message UserEventsResponse {
+	repeated LightEvent events = 1;
+	uint32 total = 2;
+}
+
+// POST /api/groups (request = SyncGroup without id) -> Ack
+// POST /api/phases (request = PhaseOrder)          -> Ack
+// POST /api/outages (request = Outage)             -> Ack
+
+// POST /api/health
+message HealthRequest {}
+
+message HealthResponse {
+	string version = 1;
+	double server_time_ms = 2;
+	uint32 lights = 3;
+	uint32 events = 4;
+	double time_speed = 5;
+}
+
+// ---------------------------------------------------------------- speed limits
+
+// A drivable road (one OpenStreetMap way) with its speed limit in each direction. The
+// server downloads the roads by cells (~1 km) the first time a client needs them, keeps
+// them, and downloads them again every week. Drive mode shows the limit of the road the
+// driver is on; an admin places the lights on these same roads.
+message SpeedRoad {
+	int64 osm_way_id = 1;
+	repeated LatLon points = 2; // in the order of the way's nodes
+	int32 oneway = 3; // 1: the traffic follows the points, -1: against them, 0: both ways
+	uint32 forward_kmh = 4; // limit of the traffic following the points, 0 when unknown
+	uint32 backward_kmh = 5; // limit of the traffic going against them, 0 when unknown
+	string highway = 6; // OSM class: primary, residential, service...
+	string name = 7; // name, or ref (N 406) when it has none
+}
+
+// POST /api/roads/speed (request = Box, shrunk by the server around its center):
+// the roads crossing the box. The cells of a small box (one cell asked with a margin)
+// that the server never downloaded are downloaded first: the answer may take a minute,
+// 400 when OpenStreetMap does not answer.
+message SpeedRoadsResponse {
+	repeated SpeedRoad roads = 1;
+}
+
+// ---------------------------------------------------------------- admin
+// Every /api/admin/... endpoint needs the header "Authorization: Bearer <ADMIN_KEY>":
+// 404 when the server has no ADMIN_KEY, 403 with a wrong key (Ack in the body).
+
+// POST /api/admin/check (request = HealthRequest) -> Ack: ok when the key is right
+
+// POST /api/admin/lights -> Ack (id of the light)
+// Creates (id = 0) or moves a light. The server snaps the position on the road
+// (osm_way_id when given, the nearest road otherwise), takes the driving direction
+// closest to approach_bearing and computes the approach road itself, from the roads of
+// /api/roads/speed. Moving a light takes it out of the lights to check.
+message LightEdit {
+	uint32 id = 1;
+	LatLon position = 2;
+	double approach_bearing = 3; // bearing of the traffic facing the light
+	int64 osm_way_id = 4; // 0: nearest road
+}
+
+// POST /api/admin/lights/delete -> Ack (id of the light)
+// Deletes a light: no query returns it any more, its new events are dropped; the server
+// keeps it and its events, and an OSM import does not bring it back.
+message LightDelete {
+	uint32 id = 1;
+}
+
+// POST /api/admin/lights/checked (request = LightDelete) -> Ack (id of the light)
+// The light was checked: it leaves the lights to check without moving.
+
+// A light whose road changed in OpenStreetMap (seen by the weekly download of its cell)
+message LightReview {
+	uint32 light_id = 1;
+	LatLon position = 2;
+	string reason = 3;
+}
+
+// A change of a road between two downloads of its cell
+message RoadChange {
+	double date_ms = 1;
+	string cell = 2;
+	int64 osm_way_id = 3;
+	string kind = 4; // added, removed, geometry (nodes or positions), tags
+	string name = 5;
+	repeated uint32 light_ids = 6; // the lights standing on it, marked to be checked
+}
+
+// POST /api/admin/reviews (request = HealthRequest)
+message ReviewsResponse {
+	repeated LightReview lights = 1; // the lights to check
+	repeated RoadChange changes = 2; // the most recent changes first
+	uint32 road_cells = 3; // cells the server downloaded
+	uint32 roads = 4; // roads it keeps
+}
